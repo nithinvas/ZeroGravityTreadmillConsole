@@ -1,9 +1,12 @@
 import { useCallback, useState } from "react";
 import EngineeringConsole from "../App";
 import { postJson } from "../api";
+import { VirtualKeyboard, isTouchDevice } from "../components/VirtualKeyboard";
 import type { Snapshot } from "../types";
 import { useSocket } from "../useSocket";
+import { ArchiveScreen } from "./ArchiveScreen";
 import { HomeScreen, type Patient } from "./HomeScreen";
+import { LandingScreen, type Destination } from "./LandingScreen";
 import { LockScreen, type Staff } from "./LockScreen";
 import { PatientScreen } from "./PatientScreen";
 import { SessionDetail } from "./SessionDetail";
@@ -17,16 +20,28 @@ import "./theme.css";
 /**
  * The production console.
  *
- * One screen at a time, in the order a session actually happens: sign in, pick
- * or register a patient, work through the checks, walk, read the report. The
- * engineering console we built first is still here behind a technician-only
- * door — it is how the machine gets calibrated and diagnosed, and it stays the
- * fallback while this is new.
+ * One screen at a time, in the order a session actually happens: pick a way in,
+ * work through the checks, walk, read the report. The engineering console we
+ * built first is still here behind a technician-only door — it is how the
+ * machine gets calibrated and diagnosed, and it stays the fallback while this
+ * is new.
+ *
+ * There are two ways in, and they differ in exactly one thing: what survives
+ * the session. Signing in gets the patient record and the history that comes
+ * with it. The quick start gets a name and a session, and keeps nothing else.
+ * Neither affects a single measurement — the deck does not know who is signed
+ * in — so the choice is about records, not about care, and both paths run the
+ * same safety checklist before the belt can move.
  */
 
 type Screen =
-  | { at: "lock" }
+  | { at: "landing" }
+  /** Signing in, and where to go once somebody has. */
+  | { at: "lock"; next: Destination | null }
   | { at: "home" }
+  | { at: "archive" }
+  /** The quick path: a name, the same checks, no record. */
+  | { at: "quick" }
   | { at: "patient"; id: string }
   | { at: "session-detail"; id: string; from: string }
   | { at: "wizard"; patient: Patient | null }
@@ -38,7 +53,7 @@ type Screen =
 export default function ProductionApp() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [staff, setStaff] = useState<Staff | null>(null);
-  const [screen, setScreen] = useState<Screen>({ at: "lock" });
+  const [screen, setScreen] = useState<Screen>({ at: "landing" });
   const onMessage = useCallback((s: Snapshot) => setSnapshot(s), []);
   const socket = useSocket<Snapshot>("/ws/live", onMessage);
 
@@ -57,7 +72,9 @@ export default function ProductionApp() {
   // generated, stored and then never shown.
   const resumable = !["session", "service", "staff", "session-detail", "report"]
     .includes(screen.at);
-  if (snapshot?.session && resumable && staff) {
+  // A quick session has nobody signed in, so "is anyone signed in" cannot be
+  // the test for whether to resume: the running session itself is.
+  if (snapshot?.session && resumable) {
     setScreen({ at: "session", bws: 0 });
   }
 
@@ -105,6 +122,15 @@ export default function ProductionApp() {
     );
   }
 
+  /** A tile's destination. Tiles that touch patient records ask for a PIN first. */
+  const goTo = (where: Destination, who = staff) => {
+    if (where === "treadmill") return setScreen({ at: "service" });
+    if (!who) return setScreen({ at: "lock", next: where });
+    if (where === "new-session") return setScreen({ at: "wizard", patient: null });
+    if (where === "archive") return setScreen({ at: "archive" });
+    return setScreen({ at: "home" });
+  };
+
   const technicianTools = staff?.role === "technician" && screen.at !== "session" ? (
     <>
       <button className="prod-btn ghost" onClick={() => setScreen({ at: "staff" })}>Staff</button>
@@ -118,12 +144,16 @@ export default function ProductionApp() {
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
           {technicianTools}
           {staff && screen.at !== "session" && (
-            <button className="prod-btn ghost" onClick={() => { setStaff(null); setScreen({ at: "lock" }); }}>
+            <button className="prod-btn ghost" onClick={() => { setStaff(null); setScreen({ at: "landing" }); }}>
               {staff.name} · Sign out
             </button>
           )}
         </div>
       } />
+
+      {/* The kiosk has no desktop and so no system keyboard. Patient names are
+          typed here or nowhere. */}
+      <VirtualKeyboard enabled={isTouchDevice()} />
 
       <div className="prod-body">
         {socket !== "open" && (
@@ -132,10 +162,46 @@ export default function ProductionApp() {
           </div>
         )}
 
+        {screen.at === "landing" && (
+          <LandingScreen
+            snapshot={snapshot}
+            staff={staff}
+            onGo={goTo}
+            onQuickStart={() => setScreen({ at: "quick" })}
+            onSignIn={() => setScreen({ at: "lock", next: null })}
+            onSignOut={() => setStaff(null)}
+            onService={() => setScreen({ at: "service" })}
+            onStopEverything={stopBelt}
+          />
+        )}
+
         {screen.at === "lock" && (
           <LockScreen
-            onSignedIn={(who) => { setStaff(who); setScreen({ at: "home" }); }}
+            onSignedIn={(who) => {
+              setStaff(who);
+              if (screen.next) goTo(screen.next, who);
+              else setScreen({ at: "home" });
+            }}
+            onCancel={() => setScreen({ at: "landing" })}
             onStopEverything={stopBelt}
+          />
+        )}
+
+        {screen.at === "archive" && (
+          <ArchiveScreen
+            onOpen={(id) => setScreen({ at: "session-detail", id, from: "" })}
+            onBack={() => setScreen({ at: "landing" })}
+          />
+        )}
+
+        {screen.at === "quick" && snapshot && (
+          <Wizard
+            snapshot={snapshot}
+            staff={null}
+            patient={null}
+            quick
+            onCancel={() => setScreen({ at: "landing" })}
+            onStart={(r) => void startSession(r, setScreen)}
           />
         )}
 
@@ -153,12 +219,16 @@ export default function ProductionApp() {
             patientId={screen.id}
             onStart={(p) => setScreen({ at: "wizard", patient: p })}
             onOpenSession={(id) => setScreen({ at: "session-detail", id, from: screen.id })}
-            onBack={() => setScreen({ at: "home" })}
+            onBack={() => setScreen({ at: "landing" })}
           />
         )}
 
         {screen.at === "session-detail" && (
-          <SessionDetail id={screen.id} onBack={() => setScreen({ at: "patient", id: screen.from })} />
+          <SessionDetail
+            id={screen.id}
+            onBack={() => setScreen(screen.from ? { at: "patient", id: screen.from }
+                                                : { at: "archive" })}
+          />
         )}
 
         {screen.at === "wizard" && snapshot && staff && (
@@ -201,11 +271,13 @@ export default function ProductionApp() {
 
 async function startSession(r: WizardResult, setScreen: (s: Screen) => void) {
   await postJson("/api/sessions", {
-    patient_name: r.patient.name,
-    patient_id: r.patient.id,
-    issue: r.patient.diagnosis,
+    // A quick session has a name and no record behind it, so patient_id is
+    // empty — which is also how the archive tells the two apart.
+    patient_name: r.patientName || r.patient?.name || "",
+    patient_id: r.patient?.id ?? "",
+    issue: r.patient?.diagnosis ?? "",
     tester: "",
-    body_weight_kg: r.patient.weight_kg,
+    body_weight_kg: r.bodyWeightKg,
     bws_percent: r.bwsPercent || null,
     weight_bearing_limit_kg: r.weightBearingLimitKg,
     // Started without belt control when no treadmill is connected: the load

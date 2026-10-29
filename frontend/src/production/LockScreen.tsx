@@ -22,8 +22,10 @@ export interface Staff {
  * Stopping the machine must never require signing in, which is why the stop
  * control stays on this screen.
  */
-export function LockScreen({ onSignedIn, onStopEverything }: {
+export function LockScreen({ onSignedIn, onCancel, onStopEverything }: {
   onSignedIn: (who: Staff) => void;
+  /** Back to the landing screen, where a session can still be started without this. */
+  onCancel?: () => void;
   onStopEverything?: () => void;
 }) {
   const [staff, setStaff] = useState<Staff[] | null>(null);
@@ -53,7 +55,10 @@ export function LockScreen({ onSignedIn, onStopEverything }: {
     <div className="prod-lock">
       <div className="prod-lock-inner">
         <h1>Who is running this session?</h1>
-        <p className="muted">Tap your name, then enter your PIN.</p>
+        <p className="muted">
+          Tap your name, then enter your PIN. Signing in is what gives a session
+          a patient record and a history; it is not needed to run one.
+        </p>
 
         {error && <div className="prod-error" role="alert">{error}</div>}
 
@@ -76,8 +81,14 @@ export function LockScreen({ onSignedIn, onStopEverything }: {
           ))}
         </div>
 
+        {onCancel && (
+          <button className="prod-btn" style={{ marginTop: 26 }} onClick={onCancel}>
+            ← Back
+          </button>
+        )}
+
         {onStopEverything && (
-          <button className="prod-btn danger" style={{ marginTop: 34 }} onClick={onStopEverything}>
+          <button className="prod-btn danger" style={{ marginTop: 14 }} onClick={onStopEverything}>
             Stop the treadmill
           </button>
         )}

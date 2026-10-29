@@ -66,7 +66,19 @@ type StepId = (typeof STEPS)[number]["id"];
 export interface WizardResult {
   /** The surgeon's weight-bearing limit for the operated leg, kg. */
   weightBearingLimitKg: number | null;
-  patient: Patient;
+  /** The saved record, or null for a quick session, which creates none. */
+  patient: Patient | null;
+  /** What the session is recorded under. Always set, record or not. */
+  patientName: string;
+  /**
+   * The weight this session works from, in kg.
+   *
+   * Taken from the form rather than the saved record, because the record is
+   * written on the first step and the deck is read on the third: the patient
+   * row still holds whatever was typed or remembered, which is exactly the
+   * number the weight step exists to correct.
+   */
+  bodyWeightKg: number | null;
   bwsPercent: number;
   heightMm: number | null;
 }
@@ -76,10 +88,18 @@ export function groinHeightMm(heightCm: number): number {
   return Math.round((heightCm * 10 * 0.47) / 10) * 10;
 }
 
-export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
+export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onStart }: {
   snapshot: Snapshot;
-  staff: Staff;
+  /** Null in a quick session: nobody signed in, so nobody is attributed. */
+  staff: Staff | null;
   patient: Patient | null;
+  /**
+   * A quick session: a name and nothing else. No record is created, so there is
+   * no history to compare against later and no therapist on the session. Every
+   * measurement, check and report is identical to the full flow -- the deck does
+   * not care whether anyone signed in.
+   */
+  quick?: boolean;
   onCancel: () => void;
   onStart: (result: WizardResult) => void;
 }) {
@@ -110,6 +130,11 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
 
   const savePatient = async () => {
     setError(null);
+    if (quick) {
+      // Nothing to save: the name travels with the session and stops there.
+      setStep("safety");
+      return;
+    }
     setBusy(true);
     try {
       const body = {
@@ -118,7 +143,7 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
         height_cm: form.height_cm ? Number(form.height_cm) : null,
         weight_kg: form.weight_kg ? Number(form.weight_kg) : null,
         diagnosis: form.diagnosis,
-        therapist_id: staff.id,
+        therapist_id: staff?.id ?? "",
       };
       const result = saved
         ? await postJson<Patient>(`/api/patients/${saved.id}`, body, "PATCH")
@@ -144,6 +169,49 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
   );
 
   // ---- 1. who ------------------------------------------------------------
+
+  if (step === "patient" && quick) {
+    return (
+      <>
+        {head("Who is walking?", "A name for the record, and nothing else")}
+        <div className="prod-wizard-body" style={{ maxWidth: 680 }}>
+          <label className="prod-field">
+            <span>Patient name</span>
+            <input className="prod-input" value={form.name} maxLength={120} autoFocus
+              onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          </label>
+          <div className="prod-card" style={{ marginTop: 20 }}>
+            <div className="prod-eyebrow">What a quick session does and does not do</div>
+            <ul className="prod-list">
+              <li>
+                Measures, records and reports exactly as a full session does. Every
+                weight comes from the deck either way.
+              </li>
+              <li>
+                Creates no patient record, so this session has no history to be
+                compared against and will not appear under a patient.
+              </li>
+              <li>
+                Has no therapist on it: nobody signed in. It is listed in the
+                Archive as a quick session.
+              </li>
+            </ul>
+            <p className="muted" style={{ fontSize: 12.5, marginBottom: 0 }}>
+              Need the history? Cancel, sign in, and start from New Session.
+            </p>
+          </div>
+        </div>
+        {error && <div className="prod-error" style={{ margin: "0 24px" }} role="alert">{error}</div>}
+        <div className="prod-wizard-foot">
+          <div className="grow" />
+          <button className="prod-btn primary big" disabled={!form.name.trim()}
+            onClick={savePatient}>
+            Continue to safety check →
+          </button>
+        </div>
+      </>
+    );
+  }
 
   if (step === "patient") {
     return (
@@ -192,7 +260,9 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
             </div>
             <div>
               <div className="prod-eyebrow">Therapist</div>
-              <div className="prod-chips"><span className="prod-chip on">{staff.name}</span></div>
+              <div className="prod-chips">
+                <span className="prod-chip on">{staff ? staff.name : "Not signed in"}</span>
+              </div>
             </div>
           </div>
         </div>
@@ -314,8 +384,14 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
               {heightCm
                 ? `Groin height for a ${heightCm} cm patient. The console computes this rather than
                    asking for it, so it cannot be mistyped.`
-                : "Enter the patient's height on step 1 and this is computed for you."}
+                : "The balloon sits at the groin, which is about 0.47 of standing height."}
             </p>
+            {!heightCm && (
+              // Asked here rather than on a form nobody filled in: this is the
+              // one screen where the number is actually needed.
+              <TapNumber label="Patient height (cm)" value={form.height_cm}
+                onChange={(v) => setForm({ ...form, height_cm: v })} />
+            )}
           </div>
           <div className="prod-card">
             <div className="prod-eyebrow">Actuator</div>
@@ -445,12 +521,15 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
           <div className="prod-eyebrow">Patient</div>
           <dl className="prod-dl">
             <div><dt>Name</dt><dd>{form.name}</dd></div>
-            <div><dt>ID</dt><dd className="mono">{saved?.id ?? "—"}</dd></div>
+            <div>
+              <dt>ID</dt>
+              <dd className="mono">{saved?.id ?? (quick ? "Quick session, no record" : "—")}</dd>
+            </div>
             <div><dt>Age</dt><dd>{form.age || "—"}</dd></div>
             <div><dt>Height</dt><dd>{form.height_cm ? `${form.height_cm} cm` : "—"}</dd></div>
             <div><dt>Weight</dt><dd>{form.weight_kg ? `${form.weight_kg} kg` : "—"}</dd></div>
             <div><dt>Diagnosis</dt><dd>{form.diagnosis || "—"}</dd></div>
-            <div><dt>Therapist</dt><dd>{staff.name}</dd></div>
+            <div><dt>Therapist</dt><dd>{staff ? staff.name : "Not signed in"}</dd></div>
           </dl>
         </div>
         <div className="prod-card">
@@ -490,11 +569,14 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
       <div className="prod-wizard-foot">
         <button className="prod-btn" onClick={() => go(-1)}>← Back</button>
         <div className="grow" />
-        <button className="prod-btn primary big" disabled={!saved || !ready || busy}
+        <button className="prod-btn primary big"
+          disabled={(!saved && !quick) || !form.name.trim() || !ready || busy}
           onClick={() => {
-            if (!saved) return;
+            if (!saved && !quick) return;
             onStart({
               patient: saved,
+              patientName: form.name.trim(),
+              bodyWeightKg: Number(form.weight_kg) || null,
               bwsPercent: bws,
               heightMm: targetMm,
               weightBearingLimitKg: Number(wbLimit) > 0 ? Number(wbLimit) : null,
