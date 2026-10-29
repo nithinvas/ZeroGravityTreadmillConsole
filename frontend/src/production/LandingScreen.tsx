@@ -42,6 +42,11 @@ const TILES: Tile[] = [
     icon: "✸", needsSignIn: false },
 ];
 
+/** Whether reaching `where` means saying who you are first. */
+export function needsSignIn(where: Destination): boolean {
+  return TILES.find((t) => t.id === where)?.needsSignIn ?? true;
+}
+
 export function LandingScreen({ snapshot, staff, onGo, onQuickStart, onSignIn, onSignOut,
   onService, onStopEverything }: {
   snapshot: Snapshot | null;

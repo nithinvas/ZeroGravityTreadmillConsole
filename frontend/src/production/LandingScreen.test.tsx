@@ -1,0 +1,101 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { CAPABILITIES, HEIGHT_NOT_HOMED, NO_TREADMILL } from "../testFixtures";
+import type { Snapshot } from "../types";
+import { LandingScreen, needsSignIn } from "./LandingScreen";
+import type { Staff } from "./LockScreen";
+
+/**
+ * The screen the console sits on all day. Two ways past it, and the whole point
+ * is that a therapist can tell them apart before committing to one: signing in
+ * keeps a record, the quick start does not.
+ */
+
+const ready = {
+  app: { version: "0.1.0", source: "sim", nominal_rate_hz: 976.5625 },
+  link: { state: "streaming", detail: "", device: {}, segment: 1, since_s: 10 },
+  calibration: { status: "ok", message: "", method: "defaults", in_use: "defaults" },
+  warnings: [],
+  treadmill: NO_TREADMILL,
+  height: HEIGHT_NOT_HOMED,
+  capabilities: CAPABILITIES,
+  session: null,
+} as unknown as Snapshot;
+
+const staff: Staff = {
+  id: "S-1", name: "Dr Mehta", role: "therapist", created_at: "",
+};
+
+function open(snapshot: Snapshot | null, who: Staff | null = null) {
+  const handlers = {
+    onGo: vi.fn(), onQuickStart: vi.fn(), onSignIn: vi.fn(),
+    onSignOut: vi.fn(), onService: vi.fn(), onStopEverything: vi.fn(),
+  };
+  render(<LandingScreen snapshot={snapshot} staff={who} {...handlers} />);
+  return handlers;
+}
+
+describe("the landing screen", () => {
+  it("offers the four destinations and a way to just start", () => {
+    open(ready);
+    for (const name of ["New Session", "Archive", "Patients", "Treadmill"]) {
+      expect(screen.getByText(name)).toBeTruthy();
+    }
+    expect(screen.getByRole("button", { name: /START/ })).toBeTruthy();
+  });
+
+  it("says which tiles will ask who you are", () => {
+    open(ready);
+    // Three of the four reach patient records. Connecting the belt does not:
+    // a porter wheeling a treadmill in should not need a PIN.
+    expect(screen.getAllByText("Sign in")).toHaveLength(4); // 3 badges + the button
+    expect(needsSignIn("new-session")).toBe(true);
+    expect(needsSignIn("archive")).toBe(true);
+    expect(needsSignIn("patients")).toBe(true);
+    expect(needsSignIn("treadmill")).toBe(false);
+  });
+
+  it("drops the badges once somebody has signed in", () => {
+    open(ready, staff);
+    expect(screen.queryByText("Sign in")).toBeNull();
+    expect(screen.getByText(/Dr Mehta/)).toBeTruthy();
+  });
+
+  it("says what the quick start costs, on the button itself", () => {
+    open(ready);
+    expect(screen.getByText(/no record kept/i)).toBeTruthy();
+  });
+
+  it("starts a quick session without signing anybody in", () => {
+    const h = open(ready);
+    fireEvent.click(screen.getByRole("button", { name: /START/ }));
+    expect(h.onQuickStart).toHaveBeenCalledTimes(1);
+    expect(h.onSignIn).not.toHaveBeenCalled();
+  });
+
+  it("will not start when the machine cannot measure anything", () => {
+    // No calibration: every weight comes from it, so there is nothing to record.
+    const h = open({
+      ...ready,
+      calibration: { status: "missing", message: "", method: null, in_use: "" },
+    } as unknown as Snapshot);
+
+    const start = screen.getByRole("button", { name: /START/ });
+    expect(start).toBeDisabled();
+    fireEvent.click(start);
+    expect(h.onQuickStart).not.toHaveBeenCalled();
+    expect(screen.getByText(/No calibration is selected/i)).toBeTruthy();
+  });
+
+  it("keeps stopping the treadmill reachable from the idle screen", () => {
+    const h = open(ready);
+    fireEvent.click(screen.getByLabelText("Stop the treadmill"));
+    expect(h.onStopEverything).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not pretend to be ready before the console has answered", () => {
+    open(null);
+    expect(screen.getByRole("button", { name: /START/ })).toBeTruthy();
+    expect(screen.getByText(/Connecting to the console/i)).toBeTruthy();
+  });
+});

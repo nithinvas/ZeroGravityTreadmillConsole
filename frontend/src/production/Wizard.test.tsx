@@ -153,3 +153,72 @@ describe("the wizard on a machine with no balloon hardware", () => {
     expect(onStart).not.toHaveBeenCalled();
   });
 });
+
+describe("a quick session", () => {
+  function openQuick(onStart = vi.fn()) {
+    render(
+      <Wizard snapshot={snapshot({ capabilities: NO_EXTRAS })} staff={null} patient={null} quick
+        onCancel={vi.fn()} onStart={onStart} />,
+    );
+    return onStart;
+  }
+
+  it("asks for a name and nothing else", async () => {
+    openQuick();
+    expect(screen.getByText(/Who is walking\?/)).toBeTruthy();
+    expect(screen.getByText(/Patient name/)).toBeTruthy();
+    // No age, height, weight or diagnosis: those belong to a record, and this
+    // path creates none.
+    expect(screen.queryByText(/Age \(years\)/)).toBeNull();
+    expect(screen.queryByText(/Diagnosis/)).toBeNull();
+  });
+
+  it("says plainly what it will not keep", () => {
+    openQuick();
+    expect(screen.getByText(/Creates no patient record/i)).toBeTruthy();
+    expect(screen.getByText(/no therapist on it/i)).toBeTruthy();
+  });
+
+  it("will not go on without a name", () => {
+    openQuick();
+    expect(screen.getByRole("button", { name: /to safety check/i })).toBeDisabled();
+  });
+
+  it("runs the same safety checklist as a signed-in session", async () => {
+    openQuick();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Walk-in" } });
+    fireEvent.click(screen.getByRole("button", { name: /to safety check/i }));
+
+    await screen.findByText(/Safety Checklist/);
+    for (const title of CRITICAL) expect(screen.getByText(title)).toBeTruthy();
+    expect(screen.getByText(/0 of 7 confirmed/)).toBeTruthy();
+    // And it is still gated: the belt cannot be reached without confirming them.
+    expect(screen.getByRole("button", { name: /Confirm the critical items first/i }))
+      .toBeDisabled();
+  });
+
+  it("creates no patient record, and carries the name and measured weight", async () => {
+    const onStart = openQuick();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Walk-in" } });
+    fireEvent.click(screen.getByRole("button", { name: /to safety check/i }));
+    await screen.findByText(/Safety Checklist/);
+    tickCriticalChecks();
+    fireEvent.click(screen.getByRole("button", { name: /to weight/i }));
+
+    // The deck's reading is what the session must run on, not a typed guess.
+    fireEvent.click(await screen.findByRole("button", { name: /as the record weight/i }));
+    fireEvent.click(screen.getByRole("button", { name: /to offloading/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /to verify/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /start session/i }));
+
+    expect(onStart).toHaveBeenCalledTimes(1);
+    const result = onStart.mock.calls[0][0];
+    expect(result.patient).toBeNull();
+    expect(result.patientName).toBe("Walk-in");
+    expect(result.bodyWeightKg).toBe(70);
+    // Nothing was POSTed to /api/patients.
+    const posted = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    expect(posted.some((c) => String(c[0]).includes("/api/patients"))).toBe(false);
+  });
+});
+
