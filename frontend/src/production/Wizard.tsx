@@ -103,7 +103,10 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
   onCancel: () => void;
   onStart: (result: WizardResult) => void;
 }) {
-  const caps = snapshot.capabilities;
+  // An older console answering a newer screen would otherwise take the whole
+  // app down; assume nothing is fitted, which is the safe reading.
+  const caps = snapshot.capabilities
+    ?? { belt_height: false, body_weight_support: false, treadmill: false };
   const steps = STEPS.filter((s) => !("needs" in s) || caps[s.needs]);
   const [step, setStep] = useState<StepId>("patient");
   const at = Math.max(0, steps.findIndex((s) => s.id === step));

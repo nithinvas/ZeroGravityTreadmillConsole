@@ -482,7 +482,10 @@
   letter-spacing: .02em; font-size: 12.5px; font-weight: 600; opacity: .75;
 }
 
-.prod-avatar.small { width: 26px; height: 26px; font-size: 11px; margin-right: 8px; }
+.prod-avatar.small {
+  width: 26px; height: 26px; font-size: 11px;
+  display: inline-grid; vertical-align: middle; margin: 0 8px 0 0;
+}
 
 .prod-archive-row {
   display: flex; align-items: center; justify-content: space-between; gap: 18px;

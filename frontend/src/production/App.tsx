@@ -48,7 +48,8 @@ type Screen =
   | { at: "session"; bws: number }
   | { at: "report"; id: string }
   | { at: "staff" }
-  | { at: "service" };
+  /** Where "back" goes, because the service console is reached from both. */
+  | { at: "service"; from: "landing" | "home" };
 
 export default function ProductionApp() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -113,7 +114,8 @@ export default function ProductionApp() {
           <button style={{
             marginLeft: "auto", background: "#19e5a5", border: "none", color: "#062018",
             borderRadius: 8, padding: "8px 16px", fontWeight: 700, cursor: "pointer",
-          }} onClick={() => setScreen({ at: "home" })}>
+          }} onClick={() => setScreen(screen.at === "service" && screen.from === "landing"
+            ? { at: "landing" } : { at: "home" })}>
             ← Back to the console
           </button>
         </div>
@@ -124,17 +126,24 @@ export default function ProductionApp() {
 
   /** A tile's destination. Tiles that touch patient records ask for a PIN first. */
   const goTo = (where: Destination, who = staff) => {
-    if (where === "treadmill") return setScreen({ at: "service" });
+    // Nothing past the landing screen is anonymous. The service console least
+    // of all: it holds calibration, and calibration is every weight the machine
+    // reports. The quick start is the one unauthenticated path, and it creates
+    // no record and reads nothing back.
     if (!who) return setScreen({ at: "lock", next: where });
     if (where === "new-session") return setScreen({ at: "wizard", patient: null });
     if (where === "archive") return setScreen({ at: "archive" });
+    if (where === "treadmill" || where === "service") {
+      return setScreen({ at: "service", from: "landing" });
+    }
     return setScreen({ at: "home" });
   };
 
   const technicianTools = staff?.role === "technician" && screen.at !== "session" ? (
     <>
       <button className="prod-btn ghost" onClick={() => setScreen({ at: "staff" })}>Staff</button>
-      <button className="prod-btn ghost" onClick={() => setScreen({ at: "service" })}>Service</button>
+      <button className="prod-btn ghost"
+        onClick={() => setScreen({ at: "service", from: "home" })}>Service</button>
     </>
   ) : null;
 
@@ -142,6 +151,11 @@ export default function ProductionApp() {
     <div className="prod">
       <TopBar snapshot={snapshot} right={
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          {!["landing", "session", "wizard", "quick"].includes(screen.at) && (
+            <button className="prod-btn ghost" onClick={() => setScreen({ at: "landing" })}>
+              ⌂ Home
+            </button>
+          )}
           {technicianTools}
           {staff && screen.at !== "session" && (
             <button className="prod-btn ghost" onClick={() => { setStaff(null); setScreen({ at: "landing" }); }}>
@@ -170,7 +184,7 @@ export default function ProductionApp() {
             onQuickStart={() => setScreen({ at: "quick" })}
             onSignIn={() => setScreen({ at: "lock", next: null })}
             onSignOut={() => setStaff(null)}
-            onService={() => setScreen({ at: "service" })}
+            onService={() => goTo("service")}
             onStopEverything={stopBelt}
           />
         )}
@@ -210,7 +224,8 @@ export default function ProductionApp() {
             onNewPatient={() => setScreen({ at: "wizard", patient: null })}
             onPickPatient={(p) => setScreen({ at: "patient", id: p.id })}
             onManageStaff={staff?.role === "technician" ? () => setScreen({ at: "staff" }) : undefined}
-            onService={staff?.role === "technician" ? () => setScreen({ at: "service" }) : undefined}
+            onService={staff?.role === "technician"
+              ? () => setScreen({ at: "service", from: "home" }) : undefined}
           />
         )}
 
@@ -219,7 +234,7 @@ export default function ProductionApp() {
             patientId={screen.id}
             onStart={(p) => setScreen({ at: "wizard", patient: p })}
             onOpenSession={(id) => setScreen({ at: "session-detail", id, from: screen.id })}
-            onBack={() => setScreen({ at: "landing" })}
+            onBack={() => setScreen({ at: "home" })}
           />
         )}
 

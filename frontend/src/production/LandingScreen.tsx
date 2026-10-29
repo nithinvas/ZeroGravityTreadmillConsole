@@ -18,7 +18,7 @@ import { initials, readiness } from "./parts";
  * rather than making a therapist find out afterwards.
  */
 
-export type Destination = "new-session" | "archive" | "patients" | "treadmill";
+export type Destination = "new-session" | "archive" | "patients" | "treadmill" | "service";
 
 interface Tile {
   id: Destination;
@@ -36,10 +36,11 @@ const TILES: Tile[] = [
     icon: "▤", needsSignIn: true },
   { id: "patients", title: "Patients", sub: "Records, history and progress",
     icon: "☺", needsSignIn: true },
-  // Pairing the belt is machine setup, not patient data: a porter wheeling the
-  // treadmill in should not need a PIN to connect it.
+  // Belt pairing lives in the service console alongside calibration, so this
+  // asks for a PIN like the rest. It is not patient data, but it is the screen
+  // that can change every measurement the machine makes.
   { id: "treadmill", title: "Treadmill", sub: "Connect the belt over Bluetooth",
-    icon: "✸", needsSignIn: false },
+    icon: "✸", needsSignIn: true },
 ];
 
 /** Whether reaching `where` means saying who you are first. */
@@ -56,6 +57,7 @@ export function LandingScreen({ snapshot, staff, onGo, onQuickStart, onSignIn, o
   onQuickStart: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
+  /** The service console. Technician territory, so it signs you in first. */
   onService: () => void;
   onStopEverything: () => void;
 }) {

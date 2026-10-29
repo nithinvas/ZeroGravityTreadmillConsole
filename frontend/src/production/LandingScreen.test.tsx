@@ -44,15 +44,15 @@ describe("the landing screen", () => {
     expect(screen.getByRole("button", { name: /START/ })).toBeTruthy();
   });
 
-  it("says which tiles will ask who you are", () => {
+  it("asks who you are before anything past this screen", () => {
     open(ready);
-    // Three of the four reach patient records. Connecting the belt does not:
-    // a porter wheeling a treadmill in should not need a PIN.
-    expect(screen.getAllByText("Sign in")).toHaveLength(4); // 3 badges + the button
-    expect(needsSignIn("new-session")).toBe(true);
-    expect(needsSignIn("archive")).toBe(true);
-    expect(needsSignIn("patients")).toBe(true);
-    expect(needsSignIn("treadmill")).toBe(false);
+    // All four, including the belt: pairing lives in the service console beside
+    // calibration, and calibration is every weight the machine reports. The
+    // quick start is the single unauthenticated path, and it reads nothing back.
+    expect(screen.getAllByText("Sign in")).toHaveLength(5); // 4 badges + the button
+    for (const where of ["new-session", "archive", "patients", "treadmill"] as const) {
+      expect(needsSignIn(where)).toBe(true);
+    }
   });
 
   it("drops the badges once somebody has signed in", () => {
