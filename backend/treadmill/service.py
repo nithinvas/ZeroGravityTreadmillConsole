@@ -42,6 +42,13 @@ QUEUE_SIZE = 8192
 HEALTH_LOG_INTERVAL_S = 10.0
 NO_DATA_AFTER_S = 1.5
 
+#: Whether a machine has the air pump, pressure sensor and balloon fitted. False
+#: everywhere today: that hardware is still a prototype, the console has never
+#: driven it, and the offload a patient gets is whatever the therapist set by
+#: hand. One line to change when it exists, and one place for the screens to ask,
+#: rather than each of them deciding for itself what is real.
+BWS_FITTED = False
+
 
 @dataclass
 class ConsoleConfig:
@@ -304,6 +311,20 @@ class Console:
 
     # ---- treadmill --------------------------------------------------------
 
+    def capabilities(self) -> dict[str, bool]:
+        """Which parts of the machine this console can actually drive.
+
+        A session needs the load cells and a calibration, and nothing else. The
+        rest of the machine is optional, and some of it does not exist yet, so
+        the screens ask here instead of presenting controls for hardware that is
+        not fitted.
+        """
+        return {
+            "belt_height": self.height.available,
+            "body_weight_support": BWS_FITTED,
+            "treadmill": self.treadmill.available,
+        }
+
     def _samples_per_packet(self) -> int:
         """How many samples one packet of this firmware carries."""
         if self.config.protocol is Protocol.LINK:
@@ -456,6 +477,7 @@ class Console:
                 "counters": counters,
             },
             "channels": channels,
+            "capabilities": self.capabilities(),
             "link_layer": self._link_layer_status(),
             "warnings": warnings,
             "recording": self.recorder.status(),

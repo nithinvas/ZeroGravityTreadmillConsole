@@ -452,6 +452,9 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
                   "and drive the treadmill from its own console.",
             )
         fields = body.model_dump(exclude={"without_treadmill"})
+        # Whether the balloon was actually driven is the console's own knowledge,
+        # not the screen's, so it is recorded here rather than sent up.
+        fields["bws_applied_by_machine"] = console.capabilities()["body_weight_support"]
         if controlled:
             # The belt is about to be started at its minimum, so that is the speed
             # the gait maths must use. Anything typed into the form would be a

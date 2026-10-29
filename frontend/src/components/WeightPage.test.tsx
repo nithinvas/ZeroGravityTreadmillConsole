@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { WeightPage } from "./WeightPage";
-import { HEIGHT_READY, NO_TREADMILL } from "../testFixtures";
+import { CAPABILITIES, HEIGHT_READY, NO_TREADMILL } from "../testFixtures";
 import type { Snapshot } from "../types";
 
 function snapshot(overrides: Partial<Snapshot>): Snapshot {
@@ -18,6 +18,7 @@ function snapshot(overrides: Partial<Snapshot>): Snapshot {
     calibration: { status: "ok", message: "", method: "defaults", in_use: "defaults" },
     treadmill: NO_TREADMILL,
     height: HEIGHT_READY,
+    capabilities: CAPABILITIES,
     weight: {
       live_kg: 58.04, average_kg: 57.98, std_kg: 0.1, stable: true,
       cells_kg: [13.54, 13.94, 0.94, 29.58], raw: [-561790, 75651, 692717, -74546], window_s: 2,

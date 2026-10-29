@@ -4,7 +4,7 @@ import { fmtNum } from "../format";
 import type { Snapshot } from "../types";
 import type { Patient } from "./HomeScreen";
 import type { Staff } from "./LockScreen";
-import { Steps, TapNumber } from "./parts";
+import { Steps, TAIL_STEPS, TapNumber } from "./parts";
 
 const DIAGNOSES = [
   "Post-op Knee Replacement", "Hip Fracture Recovery", "Ankle Ligament Repair",
@@ -45,6 +45,24 @@ const BWS_PRESETS = [
   { pct: 80, label: "Max Unload", note: "Minimal loading" },
 ];
 
+/**
+ * The wizard's steps, in order. Which of them a machine actually shows depends
+ * on what is fitted: there is no point walking a therapist through a screen for
+ * an actuator the machine does not have, and no reason to stop the session over
+ * it either. The load cells and a calibration are the only things a session
+ * genuinely needs.
+ */
+const STEPS = [
+  { id: "patient", name: "Patient" },
+  { id: "safety", name: "Safety" },
+  { id: "weight", name: "Weight" },
+  { id: "balloon", name: "Balloon", needs: "belt_height" },
+  { id: "offload", name: "Offload" },
+  { id: "verify", name: "Verify" },
+] as const;
+
+type StepId = (typeof STEPS)[number]["id"];
+
 export interface WizardResult {
   /** The surgeon's weight-bearing limit for the operated leg, kg. */
   weightBearingLimitKg: number | null;
@@ -65,7 +83,11 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
   onCancel: () => void;
   onStart: (result: WizardResult) => void;
 }) {
-  const [step, setStep] = useState(1);
+  const caps = snapshot.capabilities;
+  const steps = STEPS.filter((s) => !("needs" in s) || caps[s.needs]);
+  const [step, setStep] = useState<StepId>("patient");
+  const at = Math.max(0, steps.findIndex((s) => s.id === step));
+  const go = (delta: number) => setStep(steps[Math.min(steps.length - 1, Math.max(0, at + delta))].id);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -102,7 +124,7 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
         ? await postJson<Patient>(`/api/patients/${saved.id}`, body, "PATCH")
         : await postJson<Patient>("/api/patients", body);
       setSaved(result);
-      setStep(2);
+      setStep("safety");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -116,14 +138,14 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
         <h2>{title}</h2>
         <p>{sub}</p>
       </div>
-      <Steps current={step} />
+      <Steps current={at + 1} names={[...steps.map((s) => s.name), ...TAIL_STEPS]} />
       <button className="prod-btn ghost" style={{ marginLeft: "auto" }} onClick={onCancel}>Cancel</button>
     </div>
   );
 
   // ---- 1. who ------------------------------------------------------------
 
-  if (step === 1) {
+  if (step === "patient") {
     return (
       <>
         {head("Patient Information", saved ? `Editing ${saved.id}` : "New patient record")}
@@ -188,7 +210,7 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
 
   // ---- 2. safety ---------------------------------------------------------
 
-  if (step === 2) {
+  if (step === "safety") {
     return (
       <>
         {head("Safety Checklist", "Every critical item must be confirmed before proceeding")}
@@ -222,9 +244,9 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
           })}
         </div>
         <div className="prod-wizard-foot">
-          <button className="prod-btn" onClick={() => setStep(1)}>← Back</button>
+          <button className="prod-btn" onClick={() => go(-1)}>← Back</button>
           <div className="grow" />
-          <button className="prod-btn primary big" disabled={!criticalDone} onClick={() => setStep(3)}>
+          <button className="prod-btn primary big" disabled={!criticalDone} onClick={() => go(1)}>
             {criticalDone
               ? (allDone ? "Proceed to weight →" : "Proceed to weight (non-critical items unchecked) →")
               : "Confirm the critical items first"}
@@ -236,7 +258,7 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
 
   // ---- 3. weight ---------------------------------------------------------
 
-  if (step === 3) {
+  if (step === "weight") {
     const weight = snapshot.weight;
     return (
       <>
@@ -265,9 +287,11 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
           <p className="muted">Recorded weight: {form.weight_kg || "—"} kg</p>
         </div>
         <div className="prod-wizard-foot">
-          <button className="prod-btn" onClick={() => setStep(2)}>← Back</button>
+          <button className="prod-btn" onClick={() => go(-1)}>← Back</button>
           <div className="grow" />
-          <button className="prod-btn primary big" onClick={() => setStep(4)}>Continue to balloon →</button>
+          <button className="prod-btn primary big" onClick={() => go(1)}>
+            Continue to {caps.belt_height ? "balloon" : "offloading"} →
+          </button>
         </div>
       </>
     );
@@ -275,7 +299,7 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
 
   // ---- 4. balloon height -------------------------------------------------
 
-  if (step === 4) {
+  if (step === "balloon") {
     const h = snapshot.height;
     return (
       <>
@@ -320,9 +344,9 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
         </div>
         {error && <div className="prod-error" style={{ margin: "0 24px" }}>{error}</div>}
         <div className="prod-wizard-foot">
-          <button className="prod-btn" onClick={() => setStep(3)}>← Back</button>
+          <button className="prod-btn" onClick={() => go(-1)}>← Back</button>
           <div className="grow" />
-          <button className="prod-btn primary big" onClick={() => setStep(5)}>Continue to offloading →</button>
+          <button className="prod-btn primary big" onClick={() => go(1)}>Continue to offloading →</button>
         </div>
       </>
     );
@@ -330,17 +354,25 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
 
   // ---- 5. offload (mockup) ----------------------------------------------
 
-  if (step === 5) {
+  if (step === "offload") {
     const bodyWeight = Number(form.weight_kg) || 0;
     return (
       <>
-        {head("Body Weight Support", "How much of the patient's weight the balloon carries")}
+        {head(
+          caps.body_weight_support ? "Body Weight Support" : "Offloading and Limits",
+          caps.body_weight_support
+            ? "How much of the patient's weight the balloon carries"
+            : "Recorded with the session; set the rig by hand",
+        )}
         <div className="prod-wizard-body">
-          <div className="prod-error" style={{ background: "rgba(245,176,65,.08)", borderColor: "rgba(245,176,65,.4)", color: "var(--warn)" }}>
-            The air pump, pressure sensor and balloon are still prototype hardware. This screen
-            records the setting for the session; nothing is inflated and no weight is taken off
-            the patient.
-          </div>
+          {!caps.body_weight_support && (
+            <div className="prod-error" style={{ background: "rgba(245,176,65,.08)", borderColor: "rgba(245,176,65,.4)", color: "var(--warn)" }}>
+              This machine has no air pump, pressure sensor or balloon fitted, so the console
+              cannot inflate anything. Set the offload on the rig yourself and record it here:
+              every weight the session reports is measured at the deck either way, so the
+              readings are right whatever drives the balloon.
+            </div>
+          )}
           <div className="prod-chips" style={{ gap: 14, marginTop: 20 }}>
             {BWS_PRESETS.map((p) => (
               <button key={p.pct} className={`prod-card${bws === p.pct ? "" : ""}`}
@@ -388,9 +420,9 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
           </div>
         </div>
         <div className="prod-wizard-foot">
-          <button className="prod-btn" onClick={() => setStep(4)}>← Back</button>
+          <button className="prod-btn" onClick={() => go(-1)}>← Back</button>
           <div className="grow" />
-          <button className="prod-btn primary big" onClick={() => setStep(6)}>Continue to verify →</button>
+          <button className="prod-btn primary big" onClick={() => go(1)}>Continue to verify →</button>
         </div>
       </>
     );
@@ -398,7 +430,13 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
 
   // ---- 6. verify and start ----------------------------------------------
 
+  // The only things a session actually needs are the load cells and a
+  // calibration. Anything else that is absent is worth naming, not blocking on.
   const ready = snapshot.calibration.status !== "missing";
+  const missing = [
+    ...(caps.belt_height ? [] : ["the deck actuator"]),
+    ...(caps.body_weight_support ? [] : ["the balloon and pump"]),
+  ];
   return (
     <>
       {head("Verify and Start", "Last look before the belt moves")}
@@ -419,12 +457,27 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
           <div className="prod-eyebrow">Machine</div>
           <dl className="prod-dl">
             <div><dt>Safety checks</dt><dd>{ticked.size} of {CHECKS.length} confirmed</dd></div>
-            <div><dt>Balloon height</dt><dd>{targetMm ? `${targetMm} mm` : "—"}</dd></div>
-            <div><dt>Offloading</dt><dd>{bws}% (not applied)</dd></div>
+            <div>
+              <dt>Balloon height</dt>
+              <dd>
+                {targetMm ? `${targetMm} mm` : "—"}
+                {targetMm && !caps.belt_height ? " (set by hand)" : ""}
+              </dd>
+            </div>
+            <div>
+              <dt>Offloading</dt>
+              <dd>{bws}% {caps.body_weight_support ? "(not applied)" : "(set by hand)"}</dd>
+            </div>
             <div><dt>Load cells</dt><dd>{snapshot.link.state}</dd></div>
             <div><dt>Treadmill</dt><dd>{snapshot.treadmill.connected ? "connected" : "not connected"}</dd></div>
             <div><dt>Coefficients</dt><dd>{snapshot.calibration.status === "missing" ? "not selected" : "in use"}</dd></div>
           </dl>
+          {missing.length > 0 && (
+            <p className="muted" style={{ fontSize: 12.5, marginBottom: 0 }}>
+              Not fitted on this machine: {missing.join(", ")}. The session records and measures
+              everything it normally would; those parts are set by hand.
+            </p>
+          )}
           {!ready && (
             <div className="prod-error" style={{ marginTop: 14 }}>
               No coefficients are selected, so nothing can be weighed or measured. A technician
@@ -435,7 +488,7 @@ export function Wizard({ snapshot, staff, patient, onCancel, onStart }: {
       </div>
       {error && <div className="prod-error" style={{ margin: "0 24px" }} role="alert">{error}</div>}
       <div className="prod-wizard-foot">
-        <button className="prod-btn" onClick={() => setStep(5)}>← Back</button>
+        <button className="prod-btn" onClick={() => go(-1)}>← Back</button>
         <div className="grow" />
         <button className="prod-btn primary big" disabled={!saved || !ready || busy}
           onClick={() => {

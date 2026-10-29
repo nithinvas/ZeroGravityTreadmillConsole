@@ -1,7 +1,17 @@
 // Shared test fixtures, so a new field on a shared shape is one edit rather than
 // one per test file.
 
-import type { HeightState, TreadmillState } from "./types";
+import type { Capabilities, HeightState, TreadmillState } from "./types";
+
+/** A machine with the actuator and the treadmill, but no balloon hardware. */
+export const CAPABILITIES: Capabilities = {
+  belt_height: true, body_weight_support: false, treadmill: true,
+};
+
+/** The load cells and nothing else: the prototype rigs in the field today. */
+export const NO_EXTRAS: Capabilities = {
+  belt_height: false, body_weight_support: false, treadmill: false,
+};
 
 /** Homed and idle: the normal state before a session. */
 export const HEIGHT_READY: HeightState = {

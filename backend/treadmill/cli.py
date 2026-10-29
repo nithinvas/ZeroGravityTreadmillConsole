@@ -133,6 +133,14 @@ def make_height(args: argparse.Namespace, source: Any) -> Any:
     if args.height == "sim":
         from treadmill.height.link import SimulatedHeightMechanism
         return HeightController(SimulatedHeightMechanism())
+    if Protocol(str(args.protocol)) is Protocol.LINK:
+        # That firmware has no UART relay and no stepper code, and the endpoint
+        # the commands went down now carries the load-cell link. Reporting the
+        # mechanism as absent is the truth; offering buttons that cannot work and
+        # fail one at a time is not.
+        print("note: belt height is not available with --protocol link: that firmware "
+              "has no height support", file=sys.stderr)
+        return HeightController(None)
     from treadmill.height.link import UsbHeightLink
     return HeightController(UsbHeightLink(source))
 

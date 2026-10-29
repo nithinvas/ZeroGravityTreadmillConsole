@@ -25,12 +25,16 @@ export function subsystems(s: Snapshot) {
       ? (s.treadmill.has_control ? "ok" : "warn")
       : "warn";
   const height = !s.height.available ? "off" : s.height.homed ? "ok" : "warn";
+  // "off" is not a failure: it is hardware this machine does not have. The
+  // console asks what is fitted rather than assuming, so a machine that gains
+  // the balloon hardware lights these up without a change here.
+  const bws = s.capabilities.body_weight_support ? "warn" : "off";
   return [
     { name: "Load Cells", state: usb },
     { name: "Treadmill", state: treadmill },
     { name: "Linear Actuator", state: height },
-    { name: "Air Pump", state: "off" },
-    { name: "Pressure Sensor", state: "off" },
+    { name: "Air Pump", state: bws },
+    { name: "Pressure Sensor", state: bws },
     { name: "E-Stop", state: "off" },
   ];
 }
@@ -151,8 +155,10 @@ export function TapNumber({ label, value, unit = "", placeholder = "—", allowD
   );
 }
 
-export function Steps({ current }: { current: number }) {
-  const names = ["Patient", "Safety", "Weight", "Balloon", "Offload", "Verify", "Setup", "Session"];
+/** The phases after the wizard, always shown so the therapist can see what is coming. */
+export const TAIL_STEPS = ["Setup", "Session"];
+
+export function Steps({ current, names }: { current: number; names: string[] }) {
   return (
     <div className="prod-steps">
       {names.map((n, i) => {

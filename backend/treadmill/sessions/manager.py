@@ -88,6 +88,11 @@ class SessionDetails:
     #: prescription is written per leg, so this is compared against each leg's
     #: peak, never against the total.
     weight_bearing_limit_kg: float | None = None
+    #: False when the offload above was set on the rig by hand because the
+    #: machine has no pump to drive. Worth recording: a hand-set offload is an
+    #: estimate, and someone reading the report a month later cannot tell
+    #: otherwise. Every weight in the session is measured at the deck either way.
+    bws_applied_by_machine: bool = False
     notes: str = ""
 
     def __post_init__(self) -> None:

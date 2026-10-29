@@ -66,7 +66,23 @@ export interface Snapshot {
   simulator: "walking" | "static" | "empty" | null;
   treadmill: TreadmillState;
   height: HeightState;
+  capabilities: Capabilities;
   session: SessionLive | null;
+}
+
+/**
+ * Which parts of the machine this console can actually drive. A session needs
+ * the load cells and a calibration; everything here is optional, and some of it
+ * does not exist yet. Screens ask this rather than each deciding for itself what
+ * is real, so a machine without the balloon hardware is not offered controls for
+ * it and is not stopped from running a session either.
+ */
+export interface Capabilities {
+  /** The linear actuator under the deck. Absent on the link-protocol firmware. */
+  belt_height: boolean;
+  /** The air pump, pressure sensor and balloon. Prototype hardware; false today. */
+  body_weight_support: boolean;
+  treadmill: boolean;
 }
 
 export interface HeightState {

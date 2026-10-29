@@ -259,11 +259,46 @@ deck, and a 30-second run decoded 30,366 samples at 975.9 Sa/s with no short
 transfers, no gaps and no warnings — and six echoes returned, which is the
 handshake confirming itself.
 
+## Running without the hardware that does not exist yet
+
+The load cells and a calibration are the only things a session actually needs.
+The deck actuator is not fitted on every machine, and the air pump, pressure
+sensor and balloon are prototype hardware the console has never driven — so the
+console now asks what is fitted instead of assuming, in one place:
+`Console.capabilities()`, reported in the status payload as `capabilities`.
+
+* `belt_height` follows the height controller, which is absent under the link
+  protocol (see above) and whenever the console is started with `--height none`.
+* `body_weight_support` is `BWS_FITTED` in `service.py`, false everywhere. One
+  line to change when the hardware exists, rather than each screen deciding for
+  itself what is real.
+
+The session wizard builds its own steps from that. On a machine with no actuator
+there is no balloon step at all — a therapist is not walked through a screen of
+disabled buttons — and the step after the weight measurement says it goes to
+offloading, because that is where it goes. The offload step stays either way: it
+carries the surgeon's weight-bearing limit, which has nothing to do with the
+pump, and recording the offload the therapist set on the rig by hand is the only
+record of it there is. The verify screen names what is not fitted and says those
+parts were set by hand. Nothing about any of this blocks starting.
+
+What the console measures does not change. Every weight comes from the deck,
+whatever is or is not holding the patient up, so a hand-set offload costs
+nothing in accuracy — only in knowing the figure exactly, which is why the
+session record carries `bws_applied_by_machine`. Someone reading a report a month
+later can tell a hand-set 40% from a measured one.
+
+Verified end to end: a session on a machine reporting
+`{belt_height: false, body_weight_support: false, treadmill: false}`, over the
+link protocol, weighed the patient, recorded the 40% offload as not
+machine-applied, kept the 35 kg per-leg limit, and produced a summary with
+weight bearing in it.
+
 ## What is still missing
 
-* **Belt height.** Refused outright under the link protocol rather than written
-  into a link the board would discard. This needs the firmware decision above
-  before there is anything to build against.
+* **Belt height, when a machine has it.** Refused outright under the link
+  protocol rather than written into a link the board would discard. This needs
+  the firmware decision above before there is anything to build against.
 * **A board.** Everything here is verified against a port of the firmware's own
   link layer, not against silicon.
 * **Gain control.** The firmware hard-wires PGA 64 and `ext_adc_set_gain` is
