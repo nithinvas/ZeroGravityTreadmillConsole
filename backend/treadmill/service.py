@@ -11,7 +11,7 @@ import asyncio
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +29,10 @@ from treadmill.logs import get_logger, log_event
 from treadmill.people.store import PeopleStore
 from treadmill.gait.cellhealth import CellHealthMonitor
 from treadmill.processor import StreamProcessor
-from treadmill.protocol.constants import CHANNEL_NAMES, SAMPLES_PER_PACKET
+from treadmill.protocol.constants import CHANNEL_NAMES, SAMPLES_PER_PACKET, Protocol
+from treadmill.protocol.frames import SAMPLES_PER_ADC_PACKET
 from treadmill.protocol.health import StreamHealth, finite_or_none
+from treadmill.protocol.link import LinkSession
 from treadmill.sessions.manager import ActiveSession, SessionDetails, SessionManager
 from treadmill.storage.recorder import Recorder
 
@@ -45,6 +47,9 @@ NO_DATA_AFTER_S = 1.5
 class ConsoleConfig:
     data_dir: Path
     nominal_rate_hz: float
+    #: Which firmware the board is running. The two do not interoperate, so this
+    #: has to match what is flashed; see `docs/firmware-compatibility.md`.
+    protocol: Protocol = Protocol.RAW
 
 
 class Console:
@@ -65,7 +70,8 @@ class Console:
         # never rise under a patient who is already walking on it.
         self.height = height if height is not None else HeightController(None)
         self.health = StreamHealth(config.nominal_rate_hz)
-        self.processor = StreamProcessor(self.health, config.nominal_rate_hz)
+        self.processor = StreamProcessor(self.health, config.nominal_rate_hz,
+                                         protocol=config.protocol)
         # Watches for a corner that has stopped responding. Runs whenever the
         # deck is being walked on, session or not, because a cell can fail
         # between sessions and the next one would record understated weights.
@@ -239,7 +245,8 @@ class Console:
     # ---- recording -------------------------------------------------------
 
     def start_recording(self, label: str) -> dict[str, Any]:
-        rec = self.recorder.start(label, self.config.nominal_rate_hz, self.device)
+        rec = self.recorder.start(label, self.config.nominal_rate_hz, self.device,
+                                  self.config.protocol)
         return {"id": rec.id, "label": rec.label}
 
     def stop_recording(self) -> dict[str, Any]:
@@ -265,7 +272,8 @@ class Console:
         # firmware's real rate is still unconfirmed (976.5625 vs 250 samples/s).
         observed = self.health.rate.rate_hz
         rate = observed if observed and observed > 50 else self.config.nominal_rate_hz
-        session = self.sessions.start(details, self.profile, self.device, rate, self.now_us())
+        session = self.sessions.start(details, self.profile, self.device, rate, self.now_us(),
+                                      self.config.protocol)
         session.treadmill = self.treadmill.snapshot()
         session.height_mm = self.height.target_mm
         self.height.session_active = True
@@ -295,6 +303,23 @@ class Console:
         return self.sessions.stop(notes)
 
     # ---- treadmill --------------------------------------------------------
+
+    def _samples_per_packet(self) -> int:
+        """How many samples one packet of this firmware carries."""
+        if self.config.protocol is Protocol.LINK:
+            return SAMPLES_PER_ADC_PACKET
+        return SAMPLES_PER_PACKET
+
+    def _link_layer_status(self) -> dict[str, Any] | None:
+        """The link layer's own counters, or None when the board does not use one."""
+        link: LinkSession | None = getattr(self.source, "link", None)
+        if link is None:
+            return None
+        return {
+            "up": link.initialised,
+            "queued": link.queued,
+            "write_timeouts": getattr(self.source, "link_write_timeouts", 0),
+        } | asdict(link.counters)
 
     def _on_treadmill_event(self, event: TreadmillEvent) -> None:
         """Keeps the gait maths and the belt in step.
@@ -414,13 +439,15 @@ class Console:
         return {
             "deck": deck.as_dict(),
             "app": {"version": __version__, "source": self.source.name,
-                    "nominal_rate_hz": self.config.nominal_rate_hz},
+                    "nominal_rate_hz": self.config.nominal_rate_hz,
+                    "protocol": str(self.config.protocol)},
             "link": {"state": str(self.link_state), "detail": self.link_detail,
                      "device": self.device, "segment": self.segment,
                      "since_s": round(time.monotonic() - self._link_since, 1)},
             "stream": {
                 "rate_hz": round(rate, 2) if rate is not None else None,
-                "packets_per_s": round(rate / SAMPLES_PER_PACKET, 2) if rate is not None else None,
+                "packets_per_s": round(rate / self._samples_per_packet(), 2)
+                if rate is not None else None,
                 "session_rate_hz": _round(self.health.rate.session_rate_hz, 3),
                 "elapsed_s": round(self.health.rate.elapsed_s, 1),
                 "sample_period_us": round(self.processor.clock.observed_period_us, 2),
@@ -429,6 +456,7 @@ class Console:
                 "counters": counters,
             },
             "channels": channels,
+            "link_layer": self._link_layer_status(),
             "warnings": warnings,
             "recording": self.recorder.status(),
             "calibration": {k: v for k, v in self.calibration_status().items()

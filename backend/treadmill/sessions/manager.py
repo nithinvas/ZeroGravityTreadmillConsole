@@ -40,6 +40,7 @@ from treadmill.processor import Sample
 from treadmill.protocol.constants import USB_PRODUCT_ID, USB_VENDOR_ID
 from treadmill.sessions.index import SessionIndex, index_row
 from treadmill.sessions.summary import summarize
+from treadmill.protocol.constants import Protocol
 from treadmill.storage.raw_format import VERSION, RawHeader, RawWriter
 
 log = get_logger("session")
@@ -107,6 +108,7 @@ class ActiveSession:
         device: dict[str, Any],
         nominal_rate_hz: float,
         start_us: int,
+        protocol: Protocol = Protocol.RAW,
     ) -> None:
         self.id = directory.name
         self.directory = directory
@@ -114,6 +116,7 @@ class ActiveSession:
         self.profile = profile
         self.device = dict(device)
         self.nominal_rate_hz = nominal_rate_hz
+        self.protocol = Protocol(protocol)
         self.start_us = start_us
         self.started_at = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
         self.started_monotonic = time.monotonic()
@@ -202,6 +205,7 @@ class ActiveSession:
                     _hex(self.device.get("bcd_device"), 0),
                     self.nominal_rate_hz,
                     time.time_ns(),
+                    self.protocol,
                 ),
             )
             self._raw_segment = transfer.segment
@@ -333,6 +337,7 @@ class ActiveSession:
             "treadmill": self.treadmill,
             "height_mm": self.height_mm,
             "nominal_rate_hz": self.nominal_rate_hz,
+            "protocol": str(self.protocol),
             "gait_engine": asdict(self.engine.config),
             "app_version": __version__,
             "raw_files": self._raw_files,
@@ -358,6 +363,7 @@ class SessionManager:
         device: dict[str, Any],
         nominal_rate_hz: float,
         now_us: int,
+        protocol: Protocol = Protocol.RAW,
     ) -> ActiveSession:
         if self.active is not None:
             raise RuntimeError("A session is already running.")
@@ -367,7 +373,8 @@ class SessionManager:
                 "gait value is computed from them."
             )
         name = dt.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
-        self.active = ActiveSession(self.root / name, details, profile, device, nominal_rate_hz, now_us)
+        self.active = ActiveSession(self.root / name, details, profile, device, nominal_rate_hz,
+                                    now_us, protocol)
         log_event(
             log,
             logging.INFO,

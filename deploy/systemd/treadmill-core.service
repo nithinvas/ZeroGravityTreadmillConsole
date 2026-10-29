@@ -21,6 +21,7 @@ ExecStart=/opt/treadmill/current/backend/.venv/bin/treadmill serve \
     --host ${TREADMILL_HOST} \
     --port ${TREADMILL_PORT} \
     --source ${TREADMILL_SOURCE} \
+    --protocol ${TREADMILL_PROTOCOL} \
     --treadmill ${TREADMILL_TREADMILL} \
     --height ${TREADMILL_HEIGHT} \
     --log-level ${TREADMILL_LOG_LEVEL} \

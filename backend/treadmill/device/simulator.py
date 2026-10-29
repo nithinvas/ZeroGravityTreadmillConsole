@@ -1,9 +1,12 @@
 """A software load-cell board, for development and tests without hardware.
 
-It produces real 64-byte transfers at the configured rate, so everything from the
-decoder upwards runs exactly as with the board. It can also reproduce the
-firmware's `payload_index += 1` packing bug, to demonstrate that the backend
-detects it.
+`SimulatedBoard` produces real 64-byte transfers at the configured rate, so
+everything from the decoder upwards runs exactly as with the bench board. It can
+also reproduce the firmware's `payload_index += 1` packing bug, to demonstrate
+that the backend detects it.
+
+`SimulatedLinkBoard` below is the same deck behind the newer firmware's reliable
+link layer, for the protocol we have no board to test against yet.
 """
 
 from __future__ import annotations
@@ -16,8 +19,10 @@ import time
 
 from treadmill.device.base import LinkState, StateChange, StateSink, Transfer, TransferSink
 from treadmill.logs import get_logger, log_event
-from treadmill.protocol.constants import DEFAULT_NOMINAL_RATE_HZ, SAMPLES_PER_PACKET
+from treadmill.protocol import frames
+from treadmill.protocol.constants import DEFAULT_NOMINAL_RATE_HZ, SAMPLES_PER_PACKET, Protocol
 from treadmill.protocol.decoder import Quad, encode_packet
+from treadmill.protocol.link import ACK_WINDOW_SIZE, LinkSession
 
 log = get_logger("usb")
 
@@ -29,6 +34,9 @@ CELL_COUNTS_PER_KG = (-22_442.38, -21_816.8, -22_406.59, -21_849.17)
 
 
 class SimulatedBoard:
+    #: A bare 64-byte stream, like the bench board.
+    protocol = Protocol.RAW
+
     def __init__(
         self,
         rate_hz: float = DEFAULT_NOMINAL_RATE_HZ,
@@ -105,3 +113,124 @@ class SimulatedBoard:
             if wait_ns > 0:
                 stop.wait(wait_ns / 1e9)
         on_state(StateChange(LinkState.STOPPED, "Simulator stopped"))
+
+
+class SimulatedLinkBoard:
+    """A board running the firmware the team sent, link layer and all.
+
+    Both ends of the link run here, the real `LinkSession` on each side, trading
+    frames in memory the way they would over the bulk endpoints. That is more
+    than a convenience: the handshake, the seven-slot window and the frame bit
+    are the parts most likely to be wrong, and this is the only way to exercise
+    them until a board is flashed. It also means `--source sim-link` drives the
+    whole console, screens included, against the new protocol.
+
+    The device side mirrors `ext_adc_poll` and `application_poll`: three samples
+    per packet with the board's millisecond clock in front of them, an outbound
+    ring about thirty packets deep that silently drops a packet when it is full,
+    and `ADC_SET_SAMPLE_RATE` and `ECHO_REQUEST` handled as the firmware handles
+    them.
+    """
+
+    protocol = Protocol.LINK
+
+    #: `application_tx_buffer` is 1800 bytes of 57-byte entries.
+    TX_RING_PACKETS = 1800 // (frames.ADC_PACKET_SIZE + 1)
+
+    def __init__(
+        self,
+        rate_index: int = frames.FIRMWARE_DEFAULT_RATE_INDEX,
+        board: SimulatedBoard | None = None,
+    ) -> None:
+        self.name = "simulator (new firmware link)"
+        self._board = board if board is not None else SimulatedBoard()
+        self._rate_index = rate_index
+        #: Exposed so a test can see what the host asked for and what came back.
+        self.echoes = 0
+        #: The host end of the simulated link, so diagnostics read the same here
+        #: as against a board.
+        self.link: LinkSession | None = None
+
+    # The API screen drives load through these, same as the raw simulator.
+    @property
+    def mode(self) -> str:
+        return self._board.mode
+
+    def set_load(self, mode: str, kg: float = 0.0, x: float = 0.5, y: float = 0.5) -> None:
+        self._board.set_load(mode, kg, x, y)
+
+    @property
+    def rate_hz(self) -> float:
+        return frames.SAMPLE_RATES_HZ[self._rate_index]
+
+    def run(self, sink: TransferSink, on_state: StateSink, stop: threading.Event) -> None:
+        device = LinkSession(ack_threshold_ms=1.0, retransmit_threshold_ms=0.0,
+                             tx_capacity=self.TX_RING_PACKETS)
+        host = LinkSession(retransmit_threshold_ms=20.0)
+        self.link = host
+        host.queue(frames.set_sample_rate(self._rate_index))
+        for _ in range(ACK_WINDOW_SIZE - 1):
+            host.queue(frames.echo_request(b"rate"))
+
+        info = {"vid": "sim", "pid": "sim", "product": self.name, "bcd_device": "0100"}
+        log_event(log, logging.INFO, "usb.connected", f"Connected to {self.name}", segment=1)
+        on_state(StateChange(LinkState.STREAMING, "Streaming", device=info, segment=1))
+
+        start_ns = time.monotonic_ns()
+        produced = 0          # ADC packets the device has built
+        to_device: list[bytes] = []
+        to_host: list[bytes] = []
+        while not stop.is_set():
+            now_ns = time.monotonic_ns()
+            now_ms = (now_ns - start_ns) / 1e6
+
+            # --- the device: read the ADC, pack three samples, queue a packet ---
+            due = int(now_ms * self.rate_hz / 1000.0) // frames.SAMPLES_PER_ADC_PACKET
+            while produced < due:
+                first = produced * frames.SAMPLES_PER_ADC_PACKET
+                base_ms = round(1000.0 * first / self.rate_hz)
+                offsets = tuple(
+                    min(255, round(1000.0 * k / self.rate_hz))
+                    for k in range(frames.SAMPLES_PER_ADC_PACKET)
+                )
+                packet = frames.AdcPacket(
+                    device_ms=base_ms,
+                    offsets_ms=offsets,
+                    samples=[self._board.sample(first + k)
+                             for k in range(frames.SAMPLES_PER_ADC_PACKET)],
+                )
+                # queue returning False is the firmware's silent drop.
+                device.queue(frames.encode_adc_packet(packet))
+                produced += 1
+
+            # --- the wire, both directions ---
+            for frame in to_device:
+                for payload in device.feed(frame, now_ms):
+                    self._handle_on_device(payload, device)
+            to_device = []
+            to_host += device.pending(now_ms)
+
+            arrival_ns = time.monotonic_ns()
+            for frame in to_host:
+                for payload in host.feed(frame, now_ms):
+                    sink(Transfer(arrival_ns=arrival_ns, data=payload, segment=1))
+            to_host = []
+            to_device += host.pending(now_ms)
+
+            # One ADC packet is 1.5 ms at the board's default rate; waking twice
+            # per packet keeps the window turning without spinning a core.
+            stop.wait(0.5 * frames.SAMPLES_PER_ADC_PACKET / self.rate_hz)
+        on_state(StateChange(LinkState.STOPPED, "Simulator stopped"))
+
+    def _handle_on_device(self, payload: bytes, device: LinkSession) -> None:
+        """`application_poll`: echo what is echoable, obey the rate command."""
+        if not payload:
+            return
+        kind = payload[0]
+        if kind == frames.PacketType.ECHO_REQUEST:
+            self.echoes += 1
+            device.queue(bytes([frames.PacketType.ECHO_RESPONSE]) + payload[1:])
+        elif kind == frames.PacketType.ADC_SET_SAMPLE_RATE and len(payload) >= 2:
+            index = payload[1]
+            if index < len(frames.SAMPLE_RATES_HZ):
+                self._rate_index = index

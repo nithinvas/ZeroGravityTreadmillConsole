@@ -26,6 +26,15 @@ class Counters:
     timeouts: int = 0
     reconnects: int = 0
     queue_overflows: int = 0
+    #: Link protocol only: payloads that were not ADC data (an echo reply, or a
+    #: packet type this console does not know yet).
+    other_payloads: int = 0
+    #: Link protocol only: times the board's own millisecond clock jumped further
+    #: than the samples delivered account for, and the samples that went missing.
+    #: The board drops a packet silently when its outbound ring is full, so this
+    #: is the only evidence of it.
+    device_gaps: int = 0
+    device_gap_samples: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return asdict(self)
@@ -162,6 +171,12 @@ class StreamHealth:
     RATE_TOLERANCE = 0.02
     RATE_CHECK_AFTER_S = 5.0
     IDENTICAL_MIN_SAMPLES = 50
+    #: Transfers that have to arrive before "nothing decoded" means something is
+    #: wrong rather than that the stream has only just started. A fifth of a
+    #: second at the slowest rate either firmware offers.
+    DECODE_CHECK_AFTER_TRANSFERS = 20
+    #: Payloads of a type this console does not handle before it is worth saying so.
+    UNRECOGNISED_LIMIT = 50
 
     def __init__(self, nominal_rate_hz: float) -> None:
         self.nominal_rate_hz = nominal_rate_hz
@@ -194,6 +209,24 @@ class StreamHealth:
                 "All four channels show the same signal. The firmware may be sending one "
                 "channel only (the payload_index += 1 packing bug).",
             ))
+        counters = self.counters
+        if (streaming and counters.samples == 0
+                and counters.transfers >= self.DECODE_CHECK_AFTER_TRANSFERS):
+            # Connected, receiving, decoding nothing. Almost always the console
+            # being set to the wrong firmware: the two boards are identical down
+            # to the bcdDevice, so nothing detects this but the result.
+            found.append(StreamWarning(
+                "no_samples",
+                f"{counters.transfers} transfers arrived and not one sample could be "
+                "read from them. Check that the console's protocol setting matches "
+                "the firmware on the board.",
+            ))
+        if counters.other_payloads >= self.UNRECOGNISED_LIMIT:
+            found.append(StreamWarning(
+                "unrecognised_payloads",
+                f"{counters.other_payloads} packets arrived that this console does not "
+                "recognise. The board's firmware may be newer than this console.",
+            ))
         observed = self.rate.rate_hz
         if streaming and observed is not None and self.rate.elapsed_s >= self.RATE_CHECK_AFTER_S:
             deviation = abs(observed - self.nominal_rate_hz) / self.nominal_rate_hz
@@ -206,7 +239,15 @@ class StreamHealth:
         if self.counters.short_transfers:
             found.append(StreamWarning(
                 "short_transfers",
-                f"{self.counters.short_transfers} USB transfers were not 64 bytes and were discarded.",
+                f"{self.counters.short_transfers} transfers could not be decoded and were "
+                "discarded. Check that the configured protocol matches the board's firmware.",
+            ))
+        if self.counters.device_gap_samples:
+            found.append(StreamWarning(
+                "device_gaps",
+                f"The board dropped {self.counters.device_gap_samples} samples in "
+                f"{self.counters.device_gaps} gaps, by its own clock. The host is not "
+                "draining the board fast enough.",
             ))
         if self.counters.out_of_range:
             found.append(StreamWarning(

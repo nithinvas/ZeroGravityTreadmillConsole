@@ -84,4 +84,18 @@ describe("readiness: a failed load cell", () => {
     } as unknown as Snapshot;
     expect(readiness(s)?.what).toMatch(/not connected/i);
   });
+
+  it("treats a board that decodes to nothing as a fault, not a warning", () => {
+    // The two firmwares are indistinguishable over USB, so the console can be
+    // pointed at the wrong one. The board then looks connected and streams
+    // bytes while reading no weight at all; that has to show as broken.
+    const s = {
+      ...ok,
+      warnings: [{ code: "no_samples", message: "Check the protocol setting." }],
+    } as unknown as Snapshot;
+    const r = readiness(s);
+    expect(r?.severity).toBe("bad");
+    expect(r?.what).toMatch(/sending nothing readable/i);
+    expect(r?.todo).toMatch(/protocol/i);
+  });
 });

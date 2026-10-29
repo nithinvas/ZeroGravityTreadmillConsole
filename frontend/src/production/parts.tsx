@@ -205,6 +205,14 @@ export function readiness(s: Snapshot | null): Readiness | null {
       todo: "Every weight comes from it. A technician must set one before a session.",
     };
   }
+  const mute = s.warnings.find((w) => w.code === "no_samples");
+  if (mute) {
+    return {
+      severity: "bad",
+      what: "The board is connected but sending nothing readable",
+      todo: mute.message,
+    };
+  }
   const cell = s.warnings.find((w) => w.code === "cell_not_responding");
   if (cell) {
     return {

@@ -20,7 +20,7 @@ from typing import Any
 from treadmill import __version__
 from treadmill.device.base import Transfer
 from treadmill.logs import get_logger, log_event
-from treadmill.protocol.constants import USB_PRODUCT_ID, USB_VENDOR_ID
+from treadmill.protocol.constants import USB_PRODUCT_ID, USB_VENDOR_ID, Protocol
 from treadmill.storage.raw_format import VERSION, RawHeader, RawWriter
 
 log = get_logger("storage")
@@ -35,6 +35,8 @@ class ActiveRecording:
     started_monotonic: float
     nominal_rate_hz: float
     device: dict[str, Any]
+    #: Which firmware's packets these are; written into every segment header.
+    protocol: Protocol = Protocol.RAW
     writer: RawWriter | None = None
     segment: int | None = None
     segments: list[dict[str, Any]] = field(default_factory=list)
@@ -51,7 +53,8 @@ class Recorder:
         self.root.mkdir(parents=True, exist_ok=True)
         self.active: ActiveRecording | None = None
 
-    def start(self, label: str, nominal_rate_hz: float, device: dict[str, Any]) -> ActiveRecording:
+    def start(self, label: str, nominal_rate_hz: float, device: dict[str, Any],
+              protocol: Protocol = Protocol.RAW) -> ActiveRecording:
         if self.active is not None:
             raise RuntimeError("a recording is already running")
         rec_id = uuid.uuid4().hex[:8]
@@ -61,6 +64,7 @@ class Recorder:
         self.active = ActiveRecording(
             id=name, label=label.strip()[:80], directory=directory, started_at=_now_iso(),
             started_monotonic=time.monotonic(), nominal_rate_hz=nominal_rate_hz, device=dict(device),
+            protocol=Protocol(protocol),
         )
         self._write_meta(self.active, finished=False)
         log_event(log, logging.INFO, "storage.recording_started", f"Recording started: {name}",
@@ -82,6 +86,7 @@ class Recorder:
                 bcd_device=_hex_or(rec.device.get("bcd_device"), 0),
                 nominal_rate_hz=rec.nominal_rate_hz,
                 created_unix_ns=time.time_ns(),
+                protocol=rec.protocol,
             )
             rec.writer = RawWriter(path, header)
             rec.segment = transfer.segment
@@ -134,6 +139,7 @@ class Recorder:
             "duration_s": round(time.monotonic() - rec.started_monotonic, 1) if finished else None,
             "transfers": rec.transfers,
             "nominal_rate_hz": rec.nominal_rate_hz,
+            "protocol": str(rec.protocol),
             "device": rec.device,
             "segments": rec.segments,
             "app_version": __version__,

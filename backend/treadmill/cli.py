@@ -18,12 +18,15 @@ from treadmill import __version__
 from treadmill.protocol.constants import (
     CHANNEL_NAMES,
     DEFAULT_NOMINAL_RATE_HZ,
+    DEFAULT_PROTOCOL,
     PACKET_SIZE,
     USB_DATA_ENDPOINT,
     USB_DATA_INTERFACE,
     USB_PRODUCT_ID,
     USB_VENDOR_ID,
+    Protocol,
 )
+from treadmill.protocol.frames import nearest_rate_index
 
 
 def default_data_dir() -> Path:
@@ -59,9 +62,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
     data_dir = Path(args.data_dir).expanduser()
     setup_logging(data_dir / "logs", level=logging.getLevelName(args.log_level.upper()))
     source = make_source(args)
+    protocol = resolve_protocol(args, source)
     console = Console(
         source,
-        ConsoleConfig(data_dir=data_dir, nominal_rate_hz=args.nominal_rate),
+        ConsoleConfig(data_dir=data_dir, nominal_rate_hz=args.nominal_rate, protocol=protocol),
         make_treadmill(args),
         make_height(args, source),
     )
@@ -76,13 +80,42 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def resolve_protocol(args: argparse.Namespace, source: Any) -> Protocol:
+    """Which firmware's packets to decode.
+
+    A recording knows its own protocol, and a simulator is whichever one it
+    simulates, so neither needs the flag. Only a real board does, because nothing
+    in its USB descriptors distinguishes the two firmwares -- same vendor and
+    product id, same strings, same bcdDevice.
+    """
+    recorded = getattr(source, "protocol_of", None)
+    if recorded is not None:
+        found = recorded()
+        if found is not None:
+            return Protocol(str(found))
+    configured = getattr(source, "protocol", None)
+    if configured is not None:
+        return Protocol(str(configured))
+    return Protocol(str(args.protocol))
+
+
 def make_source(args: argparse.Namespace) -> Any:
     if args.source == "usb":
         from treadmill.device.usb_source import UsbSource
-        return UsbSource()
+
+        protocol = Protocol(args.protocol)
+        rate_index = None
+        if protocol is Protocol.LINK:
+            # This firmware starts at 1953 Sa/s whatever we want, so ask for the
+            # configured rate as soon as the link is up.
+            rate_index = nearest_rate_index(args.nominal_rate)
+        return UsbSource(protocol=protocol, rate_index=rate_index)
     if args.source in ("sim", "sim-bug"):
         from treadmill.device.simulator import SimulatedBoard
         return SimulatedBoard(rate_hz=args.nominal_rate, packing_bug=args.source == "sim-bug")
+    if args.source == "sim-link":
+        from treadmill.device.simulator import SimulatedLinkBoard
+        return SimulatedLinkBoard(rate_index=nearest_rate_index(args.nominal_rate))
     if args.source == "replay":
         from treadmill.device.replay import ReplaySource
         if not args.replay:
@@ -314,7 +347,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     serve = sub.add_parser("serve", help="run the console (API + UI)")
-    serve.add_argument("--source", choices=["usb", "sim", "sim-bug", "replay"], default="usb")
+    serve.add_argument("--source", choices=["usb", "sim", "sim-bug", "sim-link", "replay"],
+                       default="usb")
+    serve.add_argument("--protocol", choices=[str(p) for p in Protocol], default=str(DEFAULT_PROTOCOL),
+                       help="which firmware the board runs: 'raw' for the bench board, "
+                            "'link' for the CH32X035 link-layer firmware. Ignored for "
+                            "replay and the simulators, which know their own.")
     serve.add_argument("--replay", help="recording directory or .tmraw file (with --source replay)")
     serve.add_argument("--speed", type=float, default=1.0, help="replay speed; 0 = as fast as possible")
     serve.add_argument("--loop", action="store_true", help="replay repeatedly")
