@@ -44,15 +44,24 @@ describe("the landing screen", () => {
     expect(screen.getByRole("button", { name: /START/ })).toBeTruthy();
   });
 
-  it("asks who you are before anything past this screen", () => {
+  it("asks who you are before anything that acts on the machine", () => {
     open(ready);
-    // All four, including the belt: pairing lives in the service console beside
-    // calibration, and calibration is every weight the machine reports. The
-    // quick start is the single unauthenticated path, and it reads nothing back.
-    expect(screen.getAllByText("Sign in")).toHaveLength(5); // 4 badges + the button
-    for (const where of ["new-session", "archive", "patients", "treadmill"] as const) {
+    // Starting a session, the archive, and the belt -- whose pairing lives in
+    // the service console beside calibration, and calibration is every weight
+    // this machine reports.
+    for (const where of ["new-session", "archive", "treadmill"] as const) {
       expect(needsSignIn(where)).toBe(true);
     }
+    expect(screen.getAllByText("Sign in")).toHaveLength(4); // 3 badges + the button
+  });
+
+  it("lets anyone read a patient's history", () => {
+    // It changes nothing, and a PIN between a therapist and "how did she do
+    // last week?" is a PIN they will work around.
+    open(ready);
+    expect(needsSignIn("patients")).toBe(false);
+    const tile = screen.getByText("Patients").closest("button");
+    expect(tile?.textContent).not.toContain("Sign in");
   });
 
   it("drops the badges once somebody has signed in", () => {

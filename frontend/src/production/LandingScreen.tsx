@@ -34,8 +34,11 @@ const TILES: Tile[] = [
     icon: "＋", needsSignIn: true },
   { id: "archive", title: "Archive", sub: "Every session this machine has run",
     icon: "▤", needsSignIn: true },
+  // Reading a patient's history is not the same as acting on the machine, and
+  // a therapist looking up "how did she do last week?" between patients should
+  // not have to stop and type a PIN. Nothing here changes anything.
   { id: "patients", title: "Patients", sub: "Records, history and progress",
-    icon: "☺", needsSignIn: true },
+    icon: "☺", needsSignIn: false },
   // Belt pairing lives in the service console alongside calibration, so this
   // asks for a PIN like the rest. It is not patient data, but it is the screen
   // that can change every measurement the machine makes.

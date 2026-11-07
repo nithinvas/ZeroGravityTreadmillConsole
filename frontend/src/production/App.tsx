@@ -90,9 +90,11 @@ export default function ProductionApp() {
   // The quick path stays open: it creates no record, reads nothing back, and
   // ends on a report of the session the person in front of the machine has
   // just run.
-  const PRIVATE: Screen["at"][] = [
-    "home", "patient", "patients", "archive", "session-detail", "staff", "wizard", "service",
-  ];
+  // Starting a session, changing a record and reaching calibration need a name
+  // against them. Reading a patient's history does not: it changes nothing, and
+  // a PIN between a therapist and "how did she do last week?" is a PIN they
+  // will work around.
+  const PRIVATE: Screen["at"][] = ["home", "archive", "staff", "wizard", "service"];
   if (PRIVATE.includes(screen.at) && !staff) {
     return (
       <div className="prod">
@@ -153,16 +155,17 @@ export default function ProductionApp() {
     );
   }
 
-  /** A tile's destination. Tiles that touch patient records ask for a PIN first. */
+  /** Where a tile goes, and whether it stops for a PIN on the way. */
   const goTo = (where: Destination, who = staff) => {
-    // Nothing past the landing screen is anonymous. The service console least
-    // of all: it holds calibration, and calibration is every weight the machine
-    // reports. The quick start is the one unauthenticated path, and it creates
-    // no record and reads nothing back.
-    if (!who) return setScreen({ at: "lock", next: where });
-    if (where === "new-session") return setScreen({ at: "wizard", patient: null });
-    if (where === "archive") return setScreen({ at: "archive" });
+    // Reading a patient's history changes nothing, so it is open.
     if (where === "patients") return setScreen({ at: "patients" });
+    // Everything else is: starting a session, editing a record, and above all
+    // the service console, which holds calibration -- and calibration is every
+    // weight this machine reports. The quick start is the other open path, and
+    // it creates no record and reads nothing back.
+    if (!who) return setScreen({ at: "lock", next: where });
+    if (where === "new-session") return setScreen({ at: "home" });
+    if (where === "archive") return setScreen({ at: "archive" });
     if (where === "treadmill" || where === "service") {
       return setScreen({ at: "service", from: "landing" });
     }
