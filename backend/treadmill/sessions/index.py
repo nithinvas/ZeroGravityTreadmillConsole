@@ -85,6 +85,26 @@ class SessionIndex:
                 f"INSERT OR REPLACE INTO sessions ({', '.join(COLUMNS)}) VALUES ({placeholders})", values
             )
 
+    def activity_by_patient(self, patient_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """How many sessions each of these patients has, and when the last was.
+
+        One query for the whole list. A patient list that shows only names and
+        ages tells a therapist nothing they did not already know; "three
+        sessions, last Tuesday" is what they are actually scanning for.
+        """
+        wanted = [p for p in patient_ids if p]
+        if not wanted:
+            return {}
+        holes = ", ".join("?" for _ in wanted)
+        with self._connect() as db:
+            rows = db.execute(
+                f"SELECT patient_id, COUNT(*) AS n, MAX(started_at) AS last"
+                f" FROM sessions WHERE patient_id IN ({holes}) GROUP BY patient_id",
+                wanted,
+            ).fetchall()
+        return {r["patient_id"]: {"session_count": int(r["n"]), "last_session_at": r["last"]}
+                for r in rows}
+
     def count(self) -> int:
         with self._connect() as db:
             return int(db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0])

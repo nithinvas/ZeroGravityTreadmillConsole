@@ -7,6 +7,7 @@ import { useSocket } from "../useSocket";
 import { ArchiveScreen } from "./ArchiveScreen";
 import { HomeScreen, type Patient } from "./HomeScreen";
 import { LandingScreen, type Destination } from "./LandingScreen";
+import { PatientsScreen } from "./PatientsScreen";
 import { LockScreen, type Staff } from "./LockScreen";
 import { PatientScreen } from "./PatientScreen";
 import { SessionDetail } from "./SessionDetail";
@@ -40,6 +41,7 @@ type Screen =
   | { at: "lock"; next: Destination | null }
   | { at: "home" }
   | { at: "archive" }
+  | { at: "patients" }
   /** The quick path: a name, the same checks, no record. */
   | { at: "quick" }
   | { at: "patient"; id: string }
@@ -89,7 +91,7 @@ export default function ProductionApp() {
   // ends on a report of the session the person in front of the machine has
   // just run.
   const PRIVATE: Screen["at"][] = [
-    "home", "patient", "archive", "session-detail", "staff", "wizard", "service",
+    "home", "patient", "patients", "archive", "session-detail", "staff", "wizard", "service",
   ];
   if (PRIVATE.includes(screen.at) && !staff) {
     return (
@@ -160,6 +162,7 @@ export default function ProductionApp() {
     if (!who) return setScreen({ at: "lock", next: where });
     if (where === "new-session") return setScreen({ at: "wizard", patient: null });
     if (where === "archive") return setScreen({ at: "archive" });
+    if (where === "patients") return setScreen({ at: "patients" });
     if (where === "treadmill" || where === "service") {
       return setScreen({ at: "service", from: "landing" });
     }
@@ -228,6 +231,14 @@ export default function ProductionApp() {
           />
         )}
 
+        {screen.at === "patients" && (
+          <PatientsScreen
+            onOpen={(p) => setScreen({ at: "patient", id: p.id })}
+            onNew={() => setScreen({ at: "wizard", patient: null })}
+            onBack={() => setScreen({ at: "landing" })}
+          />
+        )}
+
         {screen.at === "archive" && (
           <ArchiveScreen
             onOpen={(id) => setScreen({ at: "session-detail", id, from: "" })}
@@ -261,7 +272,7 @@ export default function ProductionApp() {
             patientId={screen.id}
             onStart={(p) => setScreen({ at: "wizard", patient: p })}
             onOpenSession={(id) => setScreen({ at: "session-detail", id, from: screen.id })}
-            onBack={() => setScreen({ at: "home" })}
+            onBack={() => setScreen({ at: "patients" })}
           />
         )}
 

@@ -312,13 +312,25 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
 
     # ---- patients and staff ------------------------------------------------
 
+    def _with_activity(found: list[Any]) -> list[dict[str, Any]]:
+        """Patients, each carrying how often they have been here and when last.
+
+        `Patient` has carried `session_count` and `last_session_at` since it was
+        written -- "filled in on the way out for the patient list; never stored"
+        -- and nothing ever filled them. The sessions live in a different store,
+        so this is where the two meet.
+        """
+        rows = [p.as_dict() for p in found]
+        activity = console.sessions.index.activity_by_patient([r["id"] for r in rows])
+        return [r | activity.get(r["id"], {}) for r in rows]
+
     @app.get("/api/patients")
     def patients(q: str = "", limit: int = Query(50, ge=1, le=200)) -> list[dict[str, Any]]:
-        return [p.as_dict() for p in console.people.search_patients(q, limit)]
+        return _with_activity(console.people.search_patients(q, limit))
 
     @app.get("/api/patients/recent")
     def recent_patients(limit: int = Query(8, ge=1, le=50)) -> list[dict[str, Any]]:
-        return [p.as_dict() for p in console.people.recent_patients(limit)]
+        return _with_activity(console.people.recent_patients(limit))
 
     @app.post("/api/patients")
     def add_patient(body: PatientIn) -> dict[str, Any]:

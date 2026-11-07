@@ -10,7 +10,11 @@ import time
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from treadmill.api.app import create_app
+from treadmill.device.simulator import CELL_COUNTS_PER_KG, ZERO_OFFSETS, SimulatedBoard
+from treadmill.logs import setup_logging
 from treadmill.people.store import (
     MAX_ATTEMPTS,
     ROLE_TECHNICIAN,
@@ -18,6 +22,9 @@ from treadmill.people.store import (
     PeopleError,
     PeopleStore,
 )
+from treadmill.service import Console, ConsoleConfig
+
+RATE = 976.5625
 
 
 @pytest.fixture
@@ -279,3 +286,56 @@ def test_role_change_through_the_api(tmp_path: Path) -> None:
 
         assert c.post(f"/api/staff/{junior['id']}/role", json={"role": "admin"}).status_code == 409
         assert c.post("/api/staff/nobody/role", json={"role": "therapist"}).status_code == 409
+
+
+def test_the_patient_list_says_how_often_each_has_been_here(tmp_path: Path) -> None:
+    """`Patient` has carried these two fields since it was written -- "filled in
+    on the way out for the patient list; never stored" -- and nothing filled
+    them. A list of names and ages tells a therapist nothing they did not know
+    walking up to the machine.
+    """
+    setup_logging(None, console=False)
+    console = Console(SimulatedBoard(rate_hz=RATE), ConsoleConfig(data_dir=tmp_path,
+                                                                  nominal_rate_hz=RATE))
+    with TestClient(create_app(console)) as c:
+        c.post("/api/calibration", json={"zeros": list(ZERO_OFFSETS),
+                                         "counts_per_kg": list(CELL_COUNTS_PER_KG)})
+        staff = c.post("/api/staff", json={"name": "Dr Mehta", "pin": "1234"}).json()
+        seen = c.post("/api/patients", json={"name": "Asha Rao",
+                                             "therapist_id": staff["id"]}).json()
+        never = c.post("/api/patients", json={"name": "Ramesh Kumar",
+                                              "therapist_id": staff["id"]}).json()
+        time.sleep(1.0)
+
+        for _ in range(2):
+            assert c.post("/api/sessions", json={"patient_name": seen["name"],
+                                                 "patient_id": seen["id"],
+                                                 "without_treadmill": True}).status_code == 200
+            c.post("/api/sessions/current/stop", json={})
+
+        listed = {p["id"]: p for p in c.get("/api/patients").json()}
+
+    assert listed[seen["id"]]["session_count"] == 2
+    assert listed[seen["id"]]["last_session_at"]
+    # Somebody who has never been on the machine says so, rather than nothing.
+    assert listed[never["id"]]["session_count"] == 0
+    assert listed[never["id"]]["last_session_at"] is None
+
+
+def test_a_patient_is_found_by_name_or_by_the_id_on_their_card(tmp_path: Path) -> None:
+    setup_logging(None, console=False)
+    console = Console(SimulatedBoard(rate_hz=RATE), ConsoleConfig(data_dir=tmp_path,
+                                                                  nominal_rate_hz=RATE))
+    with TestClient(create_app(console)) as c:
+        staff = c.post("/api/staff", json={"name": "Dr Mehta", "pin": "1234"}).json()
+        asha = c.post("/api/patients", json={"name": "Asha Rao",
+                                             "therapist_id": staff["id"]}).json()
+        c.post("/api/patients", json={"name": "Ramesh Kumar", "therapist_id": staff["id"]})
+
+        by_name = c.get("/api/patients", params={"q": "asha"}).json()
+        by_id = c.get("/api/patients", params={"q": asha["id"]}).json()
+        nobody = c.get("/api/patients", params={"q": "zzzz"}).json()
+
+    assert [p["name"] for p in by_name] == ["Asha Rao"]
+    assert [p["id"] for p in by_id] == [asha["id"]]
+    assert nobody == []
