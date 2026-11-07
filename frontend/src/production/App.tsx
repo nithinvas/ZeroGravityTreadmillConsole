@@ -218,7 +218,6 @@ export default function ProductionApp() {
             onQuickStart={() => setScreen({ at: "quick" })}
             onSignIn={() => setScreen({ at: "lock", next: null })}
             onSignOut={() => setStaff(null)}
-            onService={() => goTo("service")}
             onStopEverything={stopBelt}
           />
         )}

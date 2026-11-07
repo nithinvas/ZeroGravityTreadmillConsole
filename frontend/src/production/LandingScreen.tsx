@@ -41,10 +41,12 @@ const TILES: Tile[] = [
   // not have to stop and type a PIN. Nothing here changes anything.
   { id: "patients", title: "Patients", sub: "Records, history and progress",
     icon: "☺", needsSignIn: false },
-  // Belt pairing lives in the service console alongside calibration, so this
-  // asks for a PIN like the rest. It is not patient data, but it is the screen
-  // that can change every measurement the machine makes.
-  { id: "treadmill", title: "Treadmill", sub: "Connect the belt over Bluetooth",
+  // Everything behind this changes how the machine behaves or what it
+  // measures -- calibration above all -- so it asks for a PIN like starting a
+  // session does. "Connect the belt over Bluetooth" named one thing in there
+  // and hid the rest.
+  { id: "treadmill", title: "Treadmill Settings",
+    sub: "Calibration, belt pairing, deck height and diagnostics",
     icon: "✸", needsSignIn: true },
 ];
 
@@ -54,7 +56,7 @@ export function needsSignIn(where: Destination): boolean {
 }
 
 export function LandingScreen({ snapshot, staff, onGo, onQuickStart, onSignIn, onSignOut,
-  onService, onStopEverything }: {
+  onStopEverything }: {
   snapshot: Snapshot | null;
   /** Who is signed in, if anyone. Null is the normal state here. */
   staff: Staff | null;
@@ -62,8 +64,6 @@ export function LandingScreen({ snapshot, staff, onGo, onQuickStart, onSignIn, o
   onQuickStart: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
-  /** The service console. Technician territory, so it signs you in first. */
-  onService: () => void;
   onStopEverything: () => void;
 }) {
   const state = readiness(snapshot);
@@ -94,8 +94,6 @@ export function LandingScreen({ snapshot, staff, onGo, onQuickStart, onSignIn, o
       <div className="prod-landing-foot">
         <button className="prod-icon-btn danger" title="Stop the treadmill"
           aria-label="Stop the treadmill" onClick={onStopEverything}>⏻</button>
-        <button className="prod-icon-btn" title="Service console"
-          aria-label="Service console" onClick={onService}>⚙</button>
 
         {staff ? (
           <button className="prod-btn" onClick={onSignOut}>

@@ -38,7 +38,7 @@ function open(snapshot: Snapshot | null, who: Staff | null = null) {
 describe("the landing screen", () => {
   it("offers the four destinations and a way to just start", () => {
     open(ready);
-    for (const name of ["New Session", "Archive", "Patients", "Treadmill"]) {
+    for (const name of ["New Session", "Archive", "Patients", "Treadmill Settings"]) {
       expect(screen.getByText(name)).toBeTruthy();
     }
     expect(screen.getByRole("button", { name: /START/ })).toBeTruthy();
@@ -98,6 +98,13 @@ describe("the landing screen", () => {
     fireEvent.click(start);
     expect(h.onQuickStart).not.toHaveBeenCalled();
     expect(screen.getByText(/No calibration is selected/i)).toBeTruthy();
+  });
+
+  it("offers one door to the service console, not two", () => {
+    // The gear beside Sign in went where the Treadmill Settings tile goes.
+    open(ready);
+    expect(screen.queryByLabelText("Service console")).toBeNull();
+    expect(screen.getByText("Treadmill Settings")).toBeTruthy();
   });
 
   it("keeps stopping the treadmill reachable from the idle screen", () => {
