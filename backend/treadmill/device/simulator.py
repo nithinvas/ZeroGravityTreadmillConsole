@@ -17,6 +17,7 @@ import random
 import threading
 import time
 
+from treadmill.bws.chamber import ChamberModel
 from treadmill.device.base import LinkState, StateChange, StateSink, Transfer, TransferSink
 from treadmill.logs import get_logger, log_event
 from treadmill.protocol import frames
@@ -25,6 +26,10 @@ from treadmill.protocol.decoder import Quad, encode_packet
 from treadmill.protocol.link import ACK_WINDOW_SIZE, LinkSession
 
 log = get_logger("usb")
+
+#: `BMP280_READ_INTERVAL_MS` -- the board sends a reading this often, whether
+#: or not the sensor has taken a new one.
+PRESSURE_INTERVAL_MS = 50.0
 
 # Zero offsets and per-cell sensitivities from the four-corner calibration made on
 # the bench board (firmware 0100, 14.68 kg reference), so the simulator reads
@@ -55,6 +60,10 @@ class SimulatedBoard:
         self._rng = random.Random(seed)
         #: "walking", "static" (a weight at x, y) or "empty". Changed live from the API.
         self.mode = "walking"
+        #: 0..1 of the walker's weight currently carried by the balloon. Set by
+        #: `SimulatedLinkBoard` from its chamber, so inflating really does
+        #: unload the deck and a calibration sweep finds real points.
+        self.offload_fraction = 0.0
         self.static_kg = 20.0
         self.static_x = 0.5  # 0 = left edge, 1 = right edge
         self.static_y = 0.5  # 0 = top edge, 1 = bottom edge
@@ -69,8 +78,9 @@ class SimulatedBoard:
 
     def sample(self, index: int) -> Quad:
         """The four channels at sample `index`: the current load plus noise."""
+        carried = 1.0 - min(1.0, max(0.0, self.offload_fraction))
         if self.mode != "walking":
-            kg = self.static_kg if self.mode == "static" else 0.0
+            kg = (self.static_kg if self.mode == "static" else 0.0) * carried
             x, y = self.static_x, self.static_y
             # A rigid plate on four supports: each corner's share falls off linearly with distance.
             static_shares = ((1 - x) * (1 - y), x * (1 - y), x * y, (1 - x) * y)
@@ -82,7 +92,7 @@ class SimulatedBoard:
         phase = 2 * math.pi * self._stride_hz * t
         left = 0.5 + 0.35 * math.sin(phase)  # lateral weight shift, once per stride
         front = 0.5 + 0.2 * math.cos(2 * phase)  # fore-aft, once per step
-        load = self._walker_kg * (1.0 + 0.1 * math.sin(2 * phase))
+        load = self._walker_kg * carried * (1.0 + 0.1 * math.sin(2 * phase))
         shares = (left * front, (1 - left) * front, (1 - left) * (1 - front), left * (1 - front))
         return tuple(  # type: ignore[return-value]
             int(zero + c * load * share + self._rng.gauss(0.0, self._noise))
@@ -141,10 +151,21 @@ class SimulatedLinkBoard:
         self,
         rate_index: int = frames.FIRMWARE_DEFAULT_RATE_INDEX,
         board: SimulatedBoard | None = None,
+        chamber: ChamberModel | None = None,
     ) -> None:
         self.name = "simulator (new firmware link)"
         self._board = board if board is not None else SimulatedBoard()
         self._rate_index = rate_index
+        #: None means a board with no pump fitted: the triac command is
+        #: accepted and ignored and no pressure is sent, which is exactly the
+        #: pre-pump firmware. Every test written before this still passes.
+        self.chamber = chamber
+        #: Height commands the firmware would swallow. `main.c` never starts
+        #: the stepper, so counting these catches the console sending one.
+        self.stepper_commands_ignored = 0
+        self._outbound: list[bytes] = []
+        self._outbound_lock = threading.Lock()
+        self._pressure_due_ms = 0.0
         #: Exposed so a test can see what the host asked for and what came back.
         self.echoes = 0
         #: The host end of the simulated link, so diagnostics read the same here
@@ -163,6 +184,16 @@ class SimulatedLinkBoard:
     def rate_hz(self) -> float:
         return frames.SAMPLE_RATES_HZ[self._rate_index]
 
+    def queue_payload(self, payload: bytes) -> None:
+        """Same handover as `UsbSource`, so a controller cannot tell them apart."""
+        with self._outbound_lock:
+            self._outbound.append(bytes(payload))
+
+    @property
+    def outbound_depth(self) -> int:
+        with self._outbound_lock:
+            return len(self._outbound)
+
     def run(self, sink: TransferSink, on_state: StateSink, stop: threading.Event) -> None:
         device = LinkSession(ack_threshold_ms=1.0, retransmit_threshold_ms=0.0,
                              tx_capacity=self.TX_RING_PACKETS)
@@ -171,12 +202,16 @@ class SimulatedLinkBoard:
         host.queue(frames.set_sample_rate(self._rate_index))
         for _ in range(ACK_WINDOW_SIZE - 1):
             host.queue(frames.echo_request(b"rate"))
+        with self._outbound_lock:
+            self._outbound.clear()
 
         info = {"vid": "sim", "pid": "sim", "product": self.name, "bcd_device": "0100"}
         log_event(log, logging.INFO, "usb.connected", f"Connected to {self.name}", segment=1)
         on_state(StateChange(LinkState.STREAMING, "Streaming", device=info, segment=1))
 
         start_ns = time.monotonic_ns()
+        last_ms = 0.0
+        self._pressure_due_ms = 0.0
         produced = 0          # ADC packets the device has built
         to_device: list[bytes] = []
         to_host: list[bytes] = []
@@ -202,6 +237,23 @@ class SimulatedLinkBoard:
                 # queue returning False is the firmware's silent drop.
                 device.queue(frames.encode_adc_packet(packet))
                 produced += 1
+
+            # --- the chamber, and the pressure it reports ---
+            if self.chamber is not None:
+                self.chamber.advance(max(0.0, (now_ms - last_ms) / 1000.0))
+                self._board.offload_fraction = self.chamber.offload_fraction()
+                while now_ms >= self._pressure_due_ms:
+                    self._pressure_due_ms += PRESSURE_INTERVAL_MS
+                    device.queue(frames.encode_pressure_packet(frames.PressurePacket(
+                        device_ms=int(now_ms), psi=self.chamber.sensor_psi(),
+                    )))
+            last_ms = now_ms
+
+            # --- anything the console asked us to send ---
+            with self._outbound_lock:
+                outbound, self._outbound = self._outbound, []
+            for payload in outbound:
+                host.queue(payload)
 
             # --- the wire, both directions ---
             for frame in to_device:
@@ -234,3 +286,13 @@ class SimulatedLinkBoard:
             index = payload[1]
             if index < len(frames.SAMPLE_RATES_HZ):
                 self._rate_index = index
+        elif kind == frames.PacketType.TRIAC_SET_POWER and len(payload) >= 2:
+            # The firmware drops anything above 100 without a word; so do we.
+            if payload[1] <= 100 and self.chamber is not None:
+                self.chamber.set_power(payload[1])
+        elif kind in (frames.PacketType.STEPPER_HOME,
+                      frames.PacketType.STEPPER_MOVE_TO_HEIGHT):
+            # `main.c` links neither stepper function, so the real board does
+            # nothing with these -- except wedge itself. Counted so a test can
+            # assert the console never sends one.
+            self.stepper_commands_ignored += 1

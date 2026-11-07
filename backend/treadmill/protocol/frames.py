@@ -5,6 +5,14 @@ Every packet the board sends or accepts begins with a type byte from
 stream and the sample-rate command exist so far; the servo and pump entries in
 that enum are comments with nothing behind them.
 
+The pressure packet is `PRESSURE_DATA_PACKET_T` from `bmp280/src/bmp280_sensor.c`,
+nine bytes of type, device uptime and an IEEE-754 float of **absolute** psi --
+about 14.7 sitting on a bench, so every reading needs an ambient tare before it
+means anything. It arrives unprompted twenty times a second, but the sensor is
+configured with a 250 ms standby, so only about four of those twenty are new
+measurements: the same value comes back roughly five times in a row. Anything
+that differentiates it is differentiating a staircase.
+
 The ADC packet is `ADC_DATA_PACKET_T` from `ads131m04/src/ext_adc.c`, packed::
 
     offset  size  field
@@ -40,17 +48,34 @@ class PacketType(IntEnum):
     and `usb_test.py` carry a stale copy with `ADC_SET_GAIN` inserted before
     `ADC_SET_SAMPLE_RATE`, which makes them send 4 where the firmware reads 3.
     This is the firmware's numbering, taken from `common_defs.h`.
+
+    The numbering is held in place by a test that writes every value out as a
+    literal, because `// SERVO_STOP` sits commented out in the middle of the
+    firmware's enum. Uncommenting it would make the pump 7 and pressure 8 --
+    and the first symptom would be pump commands arriving as *stepper*
+    commands, which is the one thing below that must never be sent.
     """
 
     ECHO_REQUEST = 0
     ECHO_RESPONSE = 1
     ADC_DATA_OUT = 2
     ADC_SET_SAMPLE_RATE = 3
+    #: Present so the numbering is right. **Never send these two.** `main.c`
+    #: links neither `stepper_motor_init` nor `stepper_motor_poll`, and
+    #: `move_to_home()` sets `stepper_state.busy = TRUE` with nothing left
+    #: running to clear it -- so the first height command wedges the module for
+    #: good. Belt height stays unavailable until the firmware initialises it.
+    STEPPER_HOME = 4
+    STEPPER_MOVE_TO_HEIGHT = 5
+    #: The air pump, as a mains triac phase-angle dimmer.
+    TRIAC_SET_POWER = 6
+    #: Absolute pressure from the BMP280, unprompted at 20 packets/s.
+    PRESSURE_DATA_OUT = 7
 
 
 #: `sample_rates[]` in `ext_adc.c`: the index the board expects, and the rate it
 #: gives with the 8 MHz ADC clock this board has. Index 2 is what the bench board
-#: delivers today; `ext_adc_init` currently selects index 3.
+#: delivers, and what `ext_adc_init` now selects.
 SAMPLE_RATES_HZ = (
     244.140625,    # OSR 16384
     488.28125,     # OSR 8192
@@ -61,11 +86,22 @@ SAMPLE_RATES_HZ = (
     15625.0,       # OSR 256
     31250.0,       # OSR 128
 )
-#: What the board runs at until the host says otherwise (`ext_adc_init`).
-FIRMWARE_DEFAULT_RATE_INDEX = 3
+#: What the board runs at until the host says otherwise. The October firmware
+#: writes `CLOCK_OSR_4096` in `ext_adc_init`, which is index 2 -- the September
+#: drop used OSR 2048 and index 3.
+FIRMWARE_DEFAULT_RATE_INDEX = 2
 
 _ADC_PACKET = struct.Struct("<BI" + "B4i" * SAMPLES_PER_ADC_PACKET)
 ADC_PACKET_SIZE = _ADC_PACKET.size  # 56
+
+_PRESSURE_PACKET = struct.Struct("<BIf")
+PRESSURE_PACKET_SIZE = _PRESSURE_PACKET.size  # 9
+
+#: A BMP280 tops out at 1100 hPa absolute. Standard atmosphere is about 1013,
+#: so there is roughly 1.26 psi of gauge headroom before the reading simply
+#: stops rising -- and the firmware does not flag the clip.
+BMP280_MAX_PSI = 15.954
+STANDARD_ATMOSPHERE_PSI = 14.696
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +141,68 @@ def encode_adc_packet(packet: AdcPacket) -> bytes:
         flat.append(min(255, max(0, offset)))
         flat.extend(sample)
     return _ADC_PACKET.pack(*flat)
+
+
+#: `DELAY_MIN_US` / `DELAY_MAX_US` in `Triac/src/Triac.c`. The firmware maps a
+#: percent onto a phase delay, so a percent is a *delay*, not a power: half the
+#: number is nowhere near half the energy. Mirrored here the way
+#: `height/protocol.py` mirrors the motion profile -- the simulator needs it to
+#: reproduce the dead zone honestly, and nothing else should use it.
+TRIAC_DELAY_MIN_US = 2000
+TRIAC_DELAY_MAX_US = 9000
+
+
+def triac_delay_us(percent: int) -> int:
+    """The firing delay the firmware will use for `percent`.
+
+    `0` is a genuine full off -- `Triac_ApplyPower` clears `g_triac_enabled` and
+    the zero-cross handler stops firing altogether. Full *on* is unreachable:
+    the floor of 2000 us leaves roughly 36 degrees of every half-cycle unused.
+    """
+    if percent <= 0:
+        return TRIAC_DELAY_MAX_US
+    percent = min(100, percent)
+    span = TRIAC_DELAY_MAX_US - TRIAC_DELAY_MIN_US
+    return TRIAC_DELAY_MAX_US - (span * percent) // 100
+
+
+def set_triac_power(percent: int) -> bytes:
+    """The `TRIAC_SET_POWER` payload: pump power as 0..100.
+
+    Refused here rather than clamped. The firmware drops anything above 100
+    silently -- no clamp, no error, no acknowledgement that a command took
+    effect at all -- so a mistake is invisible unless this side catches it.
+    """
+    if not 0 <= percent <= 100:
+        raise ValueError(f"pump power is 0..100, got {percent}")
+    return bytes([int(PacketType.TRIAC_SET_POWER), percent])
+
+
+@dataclass(frozen=True, slots=True)
+class PressurePacket:
+    #: Device uptime when the reading was taken, in milliseconds.
+    device_ms: int
+    #: Absolute pressure, not gauge. Subtract a measured ambient to get useful.
+    psi: float
+
+
+def decode_pressure_packet(payload: bytes) -> PressurePacket:
+    """Reads one `PRESSURE_DATA_OUT` payload."""
+    if len(payload) != PRESSURE_PACKET_SIZE:
+        raise ValueError(
+            f"a pressure packet is {PRESSURE_PACKET_SIZE} bytes, got {len(payload)}"
+        )
+    kind, device_ms, psi = _PRESSURE_PACKET.unpack(payload)
+    if kind != PacketType.PRESSURE_DATA_OUT:
+        raise ValueError(f"packet type {kind} is not PRESSURE_DATA_OUT")
+    return PressurePacket(device_ms, psi)
+
+
+def encode_pressure_packet(packet: PressurePacket) -> bytes:
+    """Inverse of `decode_pressure_packet`; used by the simulator and the tests."""
+    return _PRESSURE_PACKET.pack(
+        int(PacketType.PRESSURE_DATA_OUT), packet.device_ms & 0xFFFF_FFFF, packet.psi
+    )
 
 
 def set_sample_rate(index: int) -> bytes:

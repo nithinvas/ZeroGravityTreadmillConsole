@@ -16,6 +16,7 @@ Either way the samples come out identical, and so does everything above this.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from treadmill.device.base import Transfer
@@ -38,12 +39,30 @@ DEVICE_MS_WRAP = 1 << 32
 #: dropped samples would report billions of them. The link tears down after
 #: 100 ms of silence, so no real gap comes anywhere near this.
 CLOCK_RESTART_MS = 60_000
+#: A step in the pressure clock beyond this is a reading the board threw away
+#: rather than jitter. The sensor truly updates about every 250 ms behind a
+#: 20 Hz packet rate, so this is one missed measurement.
+PRESSURE_GAP_MS = 250
 
 
 @dataclass(frozen=True, slots=True)
 class Sample:
     t_us: int
     values: Quad
+    segment: int
+
+
+@dataclass(frozen=True, slots=True)
+class PressureSample:
+    """One reading from the air-pump board's pressure sensor.
+
+    `psi` is **absolute** -- roughly 14.7 with the chamber open -- so it means
+    nothing until an ambient tare is subtracted from it.
+    """
+
+    arrival_us: int
+    device_ms: int
+    psi: float
     segment: int
 
 
@@ -59,14 +78,23 @@ class _Decoded:
 class StreamProcessor:
     def __init__(self, health: StreamHealth, nominal_rate_hz: float,
                  warnings: WarningAggregator | None = None,
-                 protocol: Protocol = Protocol.RAW) -> None:
+                 protocol: Protocol = Protocol.RAW,
+                 on_pressure: Callable[[PressureSample], None] | None = None) -> None:
         self.health = health
         self.protocol = Protocol(protocol)
+        #: Where pressure readings go. They ride the same stream as the load
+        #: cells, so they arrive here, but they are not samples and must not
+        #: touch the sample clock or the rate meter.
+        self.on_pressure = on_pressure
         self.clock = SampleClock(1_000_000.0 / nominal_rate_hz)
         self._nominal_period_us = 1_000_000.0 / nominal_rate_hz
         self._warnings = warnings or WarningAggregator(log)
         self._segment: int | None = None
         self._last_device_ms: int | None = None
+        #: Kept apart from the sample clock above. Both come from the board's
+        #: SysTick but are read at different moments, so sharing one would make
+        #: every pressure packet look like a hole in the ADC stream.
+        self._last_pressure_ms: int | None = None
         self.latest: Sample | None = None
 
     def process(self, transfer: Transfer) -> list[Sample]:
@@ -79,6 +107,7 @@ class StreamProcessor:
             self._segment = transfer.segment
             self.clock.reset()
             self._last_device_ms = None
+            self._last_pressure_ms = None
             self.health.reset_segment()
 
         decoded = self._decode(transfer)
@@ -127,6 +156,9 @@ class StreamProcessor:
         if not payload:
             self.health.counters.short_transfers += 1
             return None
+        if payload[0] == frames.PacketType.PRESSURE_DATA_OUT:
+            self._handle_pressure(payload, transfer)
+            return None
         if payload[0] != frames.PacketType.ADC_DATA_OUT:
             # An echo reply, or something this console does not handle yet.
             self.health.counters.other_payloads += 1
@@ -139,6 +171,44 @@ class StreamProcessor:
                                 length=len(payload), segment=transfer.segment)
             return None
         return _Decoded(packet.samples, packet.device_ms)
+
+    def _handle_pressure(self, payload: bytes, transfer: Transfer) -> None:
+        """Decodes a pressure reading and hands it on. Never yields samples."""
+        try:
+            packet = frames.decode_pressure_packet(payload)
+        except ValueError as error:
+            self.health.counters.short_transfers += 1
+            self._warnings.note("decoder.bad_pressure_packet",
+                                f"Discarded a pressure packet: {error}",
+                                length=len(payload), segment=transfer.segment)
+            return
+        self.health.counters.pressure_packets += 1
+        self._check_pressure_clock(packet.device_ms, transfer.segment)
+        if self.on_pressure is not None:
+            self.on_pressure(PressureSample(
+                arrival_us=transfer.arrival_ns // 1000,
+                device_ms=packet.device_ms,
+                psi=packet.psi,
+                segment=transfer.segment,
+            ))
+
+    def _check_pressure_clock(self, device_ms: int, segment: int) -> None:
+        """Counts pressure readings the board threw away while its ring was full."""
+        previous = self._last_pressure_ms
+        self._last_pressure_ms = device_ms
+        if previous is None:
+            return
+        elapsed = ((device_ms - previous + DEVICE_MS_WRAP // 2) % DEVICE_MS_WRAP
+                   - DEVICE_MS_WRAP // 2)
+        if elapsed < 0 or elapsed > CLOCK_RESTART_MS:
+            return  # the board restarted; nothing can be said about the gap
+        if elapsed > PRESSURE_GAP_MS:
+            self.health.counters.pressure_gaps += 1
+            self._warnings.note(
+                "decoder.pressure_gap",
+                f"The board's clock advanced {elapsed} ms between pressure readings",
+                segment=segment,
+            )
 
     # ---- the board's own clock -------------------------------------------
 

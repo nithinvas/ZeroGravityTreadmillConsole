@@ -35,6 +35,14 @@ class Counters:
     #: is the only evidence of it.
     device_gaps: int = 0
     device_gap_samples: int = 0
+    #: Pressure readings from the air-pump board. Counted apart from `transfers`
+    #: because they share the stream with the load cells but are not samples --
+    #: subtract them to get the ADC packet count.
+    pressure_packets: int = 0
+    #: Pressure readings the board dropped. `queue_raw_tx`'s failure is
+    #: discarded at the producer, so a step in the device clock is the only
+    #: trace -- and a gap while inflating is exactly when being blind costs.
+    pressure_gaps: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return asdict(self)
@@ -241,6 +249,12 @@ class StreamHealth:
                 "short_transfers",
                 f"{self.counters.short_transfers} transfers could not be decoded and were "
                 "discarded. Check that the configured protocol matches the board's firmware.",
+            ))
+        if self.counters.pressure_gaps:
+            found.append(StreamWarning(
+                "pressure_gaps",
+                f"{self.counters.pressure_gaps} pressure readings were dropped by the "
+                "board. The host is not draining it fast enough.",
             ))
         if self.counters.device_gap_samples:
             found.append(StreamWarning(

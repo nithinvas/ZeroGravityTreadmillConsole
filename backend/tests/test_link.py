@@ -300,10 +300,12 @@ def test_a_partial_frame_is_delivered_but_never_released():
 
 
 def test_the_firmware_s_rate_table_is_the_one_we_index_into():
-    # `ext_adc.c`'s `sample_rates[]`, in order. Index 2 is the bench board's
-    # rate; index 3 is what `ext_adc_init` currently selects.
+    # `ext_adc.c`'s `sample_rates[]`, in order. The September drop booted at
+    # index 3 (OSR 2048, 1953 Sa/s); the October one writes CLOCK_OSR_4096, so
+    # it now starts at index 2 -- the rate the bench board has always run at.
     assert frames.SAMPLE_RATES_HZ[2] == pytest.approx(976.5625)
-    assert frames.SAMPLE_RATES_HZ[frames.FIRMWARE_DEFAULT_RATE_INDEX] == pytest.approx(1953.125)
+    assert frames.SAMPLE_RATES_HZ[3] == pytest.approx(1953.125)
+    assert frames.FIRMWARE_DEFAULT_RATE_INDEX == 2
     assert frames.nearest_rate_index(976.7137) == 2
     with pytest.raises(ValueError):
         frames.set_sample_rate(len(frames.SAMPLE_RATES_HZ))

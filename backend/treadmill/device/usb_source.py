@@ -17,6 +17,7 @@ queue is an acknowledgement that stalls the stream.
 from __future__ import annotations
 
 import logging
+import queue
 import threading
 import time
 from typing import Any
@@ -25,7 +26,14 @@ import usb.backend.libusb1
 import usb.core
 import usb.util
 
-from treadmill.device.base import LinkState, StateChange, StateSink, Transfer, TransferSink
+from treadmill.device.base import (
+    DeviceUnavailable,
+    LinkState,
+    StateChange,
+    StateSink,
+    Transfer,
+    TransferSink,
+)
 from treadmill.height.link import HeightUnavailable
 from treadmill.logs import get_logger, log_event
 from treadmill.protocol import frames
@@ -39,7 +47,7 @@ from treadmill.protocol.constants import (
     USB_VENDOR_ID,
     Protocol,
 )
-from treadmill.protocol.link import ACK_WINDOW_SIZE, LinkSession
+from treadmill.protocol.link import ACK_WINDOW_SIZE, MAX_PAYLOAD, LinkSession
 
 log = get_logger("usb")
 
@@ -53,6 +61,10 @@ LINK_RETRANSMIT_MS = 20.0
 #: that blocks stalls the stream. Short, because a late acknowledgement is worth
 #: nothing: the next one is along in a few milliseconds.
 LINK_WRITE_TIMEOUT_MS = 20
+#: Application payloads moved from the event loop into the link per pass. The
+#: reader wakes on every transfer -- hundreds a second while streaming -- so a
+#: handful is plenty and keeps one caller from monopolising the window.
+OUTBOUND_PER_POLL = 4
 
 
 def libusb_backend() -> Any:
@@ -120,6 +132,14 @@ class UsbSource:
         #: Link frames the board would not take in time. A few are unremarkable;
         #: a steady stream of them means the stream is starved of acknowledgements.
         self.link_write_timeouts = 0
+        #: Payloads waiting to go out, written from the event loop and drained
+        #: by the reader thread. `LinkSession` is a plain dataclass whose deques
+        #: and counters are mutated inside `feed`/`pending`; it is not thread
+        #: safe and should not be made so. This queue is the handover instead,
+        #: so the link is only ever touched by the thread that owns it.
+        self._outbound: queue.SimpleQueue[bytes] = queue.SimpleQueue()
+        #: Payloads the link refused because its own ring was full.
+        self.link_tx_refused = 0
         #: The claimed device, published for `send`. Written by the reader thread
         #: and read by the event loop, so every touch takes the lock below.
         self._device: Any = None
@@ -165,6 +185,7 @@ class UsbSource:
         if self.protocol is not Protocol.LINK:
             self.link = None
             return None
+        self._discard_outbound()
         link = LinkSession(retransmit_threshold_ms=LINK_RETRANSMIT_MS)
         if self._rate_index is not None:
             link.queue(frames.set_sample_rate(self._rate_index))
@@ -194,6 +215,51 @@ class UsbSource:
                     dev.write(self._command_endpoint, frame, timeout=LINK_WRITE_TIMEOUT_MS)
             except usb.core.USBTimeoutError:
                 self.link_write_timeouts += 1
+
+    def queue_payload(self, payload: bytes) -> None:
+        """Offers one application payload for the link to carry. Any thread.
+
+        Does not touch the `LinkSession` -- that belongs to the reader thread.
+        Returns as soon as the payload is handed over; there is no confirmation
+        that the board acted on it, because the protocol offers none.
+        """
+        if self.protocol is not Protocol.LINK:
+            raise DeviceUnavailable(
+                "This board is not running the link protocol, so there is "
+                "nothing to send application packets to."
+            )
+        if not payload or len(payload) > MAX_PAYLOAD:
+            raise ValueError(f"a payload is 1..{MAX_PAYLOAD} bytes, got {len(payload)}")
+        with self._device_lock:
+            if self._device is None:
+                raise DeviceUnavailable("The board is not connected.")
+        self._outbound.put(bytes(payload))
+
+    @property
+    def outbound_depth(self) -> int:
+        return self._outbound.qsize()
+
+    def _drain_outbound(self, link: LinkSession) -> None:
+        """Moves queued payloads into the link. Reader thread only."""
+        for _ in range(OUTBOUND_PER_POLL):
+            try:
+                payload = self._outbound.get_nowait()
+            except queue.Empty:
+                return
+            if not link.queue(payload):
+                self.link_tx_refused += 1
+
+    def _discard_outbound(self) -> None:
+        """Throws away anything queued while the board was away.
+
+        A pump command written when the cable was out must never be applied
+        minutes later when it comes back.
+        """
+        while True:
+            try:
+                self._outbound.get_nowait()
+            except queue.Empty:
+                return
 
     def run(self, sink: TransferSink, on_state: StateSink, stop: threading.Event) -> None:
         backend = libusb_backend()
@@ -268,6 +334,7 @@ class UsbSource:
                         ) from None
                     if link is not None:
                         # The board only speaks when spoken to, so keep offering.
+                        self._drain_outbound(link)
                         self._write_frames(dev, link.pending(time.monotonic() * 1000.0))
                     continue
                 arrival = time.monotonic_ns()
@@ -282,6 +349,7 @@ class UsbSource:
                     continue
                 now_ms = time.monotonic() * 1000.0
                 payloads = link.feed(data, now_ms)
+                self._drain_outbound(link)
                 # Answer before handing the payloads on: the board's window does
                 # not move until this acknowledgement reaches it.
                 self._write_frames(dev, link.pending(now_ms))

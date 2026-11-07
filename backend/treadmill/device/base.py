@@ -15,6 +15,15 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 
+class DeviceUnavailable(Exception):
+    """There is no board to talk to -- unplugged, not streaming, or wrong firmware.
+
+    Lives here rather than beside one peripheral because the belt height and the
+    air pump reach the same board through the same endpoint and fail the same
+    way.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class Transfer:
     """One USB transfer, exactly as it arrived."""
