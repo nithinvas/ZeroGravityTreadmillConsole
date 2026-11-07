@@ -8,6 +8,7 @@ import { ArchiveScreen } from "./ArchiveScreen";
 import { HomeScreen, type Patient } from "./HomeScreen";
 import { LandingScreen, type Destination } from "./LandingScreen";
 import { PatientsScreen } from "./PatientsScreen";
+import { WHO_CAN, can, type Action } from "./permissions";
 import { LockScreen, type Staff } from "./LockScreen";
 import { PatientScreen } from "./PatientScreen";
 import { SessionDetail } from "./SessionDetail";
@@ -94,8 +95,14 @@ export default function ProductionApp() {
   // against them. Reading a patient's history does not: it changes nothing, and
   // a PIN between a therapist and "how did she do last week?" is a PIN they
   // will work around.
-  const PRIVATE: Screen["at"][] = ["home", "staff", "wizard", "service"];
-  if (PRIVATE.includes(screen.at) && !staff) {
+  const NEEDS: Partial<Record<Screen["at"], Action>> = {
+    home: "run-sessions",
+    wizard: "run-sessions",
+    staff: "manage-staff",
+    service: "treadmill-settings",
+  };
+  const needed = NEEDS[screen.at];
+  if (needed !== undefined && !staff) {
     return (
       <div className="prod">
         <TopBar snapshot={snapshot} />
@@ -105,6 +112,28 @@ export default function ProductionApp() {
             onCancel={() => setScreen({ at: "landing" })}
             onStopEverything={stopBelt}
           />
+        </div>
+      </div>
+    );
+  }
+
+  // Signed in, but this is somebody else's job. Say so, rather than bouncing
+  // them to a sign-in screen they have already used.
+  if (needed !== undefined && !can(staff, needed)) {
+    return (
+      <div className="prod">
+        <TopBar snapshot={snapshot} right={
+          <button className="prod-btn ghost" onClick={() => setScreen({ at: "landing" })}>
+            ⌂ Home
+          </button>
+        } />
+        <div className="prod-body">
+          <div className="prod-empty">
+            <strong>Not for your role.</strong>
+            <div className="muted" style={{ marginTop: 6, fontSize: 13 }}>
+              {WHO_CAN[needed]} You are signed in as {staff?.name} ({staff?.role}).
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -155,6 +184,19 @@ export default function ProductionApp() {
     );
   }
 
+  /**
+   * Where somebody lands when they sign in without having asked for anywhere.
+   *
+   * It used to be the session screen for everyone, which met a technician with
+   * "Not for your role" the moment they typed their PIN -- a correct refusal
+   * in the wrong place.
+   */
+  const landingFor = (who: Staff): Screen => {
+    if (can(who, "run-sessions")) return { at: "home" };
+    if (can(who, "treadmill-settings")) return { at: "service", from: "landing" };
+    return { at: "landing" };
+  };
+
   /** Where a tile goes, and whether it stops for a PIN on the way. */
   const goTo = (where: Destination, who = staff) => {
     // Reading the records changes nothing, so both ways of reading them -- by
@@ -173,11 +215,15 @@ export default function ProductionApp() {
     return setScreen({ at: "home" });
   };
 
-  const technicianTools = staff?.role === "technician" && screen.at !== "session" ? (
+  const tools = screen.at !== "session" ? (
     <>
-      <button className="prod-btn ghost" onClick={() => setScreen({ at: "staff" })}>Staff</button>
-      <button className="prod-btn ghost"
-        onClick={() => setScreen({ at: "service", from: "home" })}>Service</button>
+      {can(staff, "manage-staff") && (
+        <button className="prod-btn ghost" onClick={() => setScreen({ at: "staff" })}>Staff</button>
+      )}
+      {can(staff, "treadmill-settings") && (
+        <button className="prod-btn ghost"
+          onClick={() => setScreen({ at: "service", from: "home" })}>Service</button>
+      )}
     </>
   ) : null;
 
@@ -190,7 +236,7 @@ export default function ProductionApp() {
               ⌂ Home
             </button>
           )}
-          {technicianTools}
+          {tools}
           {staff && screen.at !== "session" && (
             <button className="prod-btn ghost" onClick={() => { setStaff(null); setScreen({ at: "landing" }); }}>
               {staff.name} · Sign out
@@ -227,7 +273,7 @@ export default function ProductionApp() {
             onSignedIn={(who) => {
               setStaff(who);
               if (screen.next) goTo(screen.next, who);
-              else setScreen({ at: "home" });
+              else setScreen(landingFor(who));
             }}
             onCancel={() => setScreen({ at: "landing" })}
             onStopEverything={stopBelt}
@@ -263,8 +309,9 @@ export default function ProductionApp() {
           <HomeScreen
             onNewPatient={() => setScreen({ at: "wizard", patient: null })}
             onPickPatient={(p) => setScreen({ at: "patient", id: p.id })}
-            onManageStaff={staff?.role === "technician" ? () => setScreen({ at: "staff" }) : undefined}
-            onService={staff?.role === "technician"
+            onManageStaff={can(staff, "manage-staff")
+              ? () => setScreen({ at: "staff" }) : undefined}
+            onService={can(staff, "treadmill-settings")
               ? () => setScreen({ at: "service", from: "home" }) : undefined}
           />
         )}

@@ -32,9 +32,15 @@ from treadmill import db as db_module
 #: Roles. A therapist runs sessions; a technician also holds calibration and
 #: settings, because a mis-set coefficient makes every weight the machine ever
 #: reports wrong, and that should not be one tap away from a clinical screen.
+ROLE_ADMIN = "admin"
 ROLE_THERAPIST = "therapist"
 ROLE_TECHNICIAN = "technician"
-ROLES = (ROLE_THERAPIST, ROLE_TECHNICIAN)
+ROLES = (ROLE_ADMIN, ROLE_THERAPIST, ROLE_TECHNICIAN)
+
+#: Who can reach the service console. Calibration lives there, and a clinic
+#: with nobody in this set is locked out of its own machine -- so the store
+#: refuses to let the last one go, whichever of the two roles they hold.
+SERVICE_ROLES = (ROLE_ADMIN, ROLE_TECHNICIAN)
 
 #: A PIN is for attribution and to stop casual misuse, not to withstand an
 #: attacker with the disk in their hand. Short enough to tap between patients.
@@ -243,32 +249,36 @@ class PeopleStore:
                              (staff_id,)).fetchone()
             if row is None:
                 raise PeopleError("No such staff member.")
-            if row["role"] == ROLE_TECHNICIAN and role != ROLE_TECHNICIAN:
+            if row["role"] in SERVICE_ROLES and role not in SERVICE_ROLES:
                 others = db.execute(
-                    "SELECT COUNT(*) AS n FROM staff WHERE role = ? AND id != ?",
-                    (ROLE_TECHNICIAN, staff_id),
+                    f"SELECT COUNT(*) AS n FROM staff WHERE role IN"
+                    f" ({', '.join('?' for _ in SERVICE_ROLES)}) AND id != ?",
+                    (*SERVICE_ROLES, staff_id),
                 ).fetchone()["n"]
-                # Same trap as removing the last technician: nobody left who can
+                # Same trap as removing the last one: nobody left who can
                 # calibrate the machine or hand the role back.
                 if others == 0:
-                    raise PeopleError("This is the only technician. Promote somebody else first.")
+                    raise PeopleError(
+                        "This is the only admin or technician. Promote somebody else first."
+                    )
             db.execute("UPDATE staff SET role = ? WHERE id = ?", (role, staff_id))
         return Staff(row["id"], row["name"], role, row["created_at"])
 
     def remove_staff(self, staff_id: str) -> None:
         with self._connect() as db:
             remaining = db.execute(
-                "SELECT COUNT(*) AS n FROM staff WHERE role = ? AND id != ?",
-                (ROLE_TECHNICIAN, staff_id),
+                f"SELECT COUNT(*) AS n FROM staff WHERE role IN"
+                f" ({', '.join('?' for _ in SERVICE_ROLES)}) AND id != ?",
+                (*SERVICE_ROLES, staff_id),
             ).fetchone()["n"]
             row = db.execute("SELECT role FROM staff WHERE id = ?", (staff_id,)).fetchone()
             if row is None:
                 raise PeopleError("No such staff member.")
-            # Removing the last technician would leave nobody able to calibrate
-            # the machine or add anyone back — a clinic locked out of its own
+            # Removing the last one would leave nobody able to calibrate the
+            # machine or add anyone back — a clinic locked out of its own
             # appliance, fixable only by editing the database by hand.
-            if row["role"] == ROLE_TECHNICIAN and remaining == 0:
-                raise PeopleError("This is the only technician. Add another one first.")
+            if row["role"] in SERVICE_ROLES and remaining == 0:
+                raise PeopleError("This is the only admin or technician. Add another one first.")
             db.execute("DELETE FROM staff WHERE id = ?", (staff_id,))
 
     def staff(self) -> list[Staff]:

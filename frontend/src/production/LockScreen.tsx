@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import { getJson, postJson } from "../api";
 import { FirstRunSetup } from "./StaffScreen";
 import { Keypad, initials } from "./parts";
+import type { Role } from "./permissions";
 
 export interface Staff {
   id: string;
   name: string;
-  role: "therapist" | "technician";
+  role: Role;
   created_at: string;
 }
 

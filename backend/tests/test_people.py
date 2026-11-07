@@ -135,7 +135,7 @@ def test_the_last_technician_cannot_be_removed(store: PeopleStore) -> None:
     # back: a clinic locked out of its own appliance.
     tech = store.add_staff("Tech", "9921", ROLE_TECHNICIAN)
     store.add_staff("Dr. Patel", "4417")
-    with pytest.raises(PeopleError, match="only technician"):
+    with pytest.raises(PeopleError, match="only admin or technician"):
         store.remove_staff(tech.id)
 
     second = store.add_staff("Tech Two", "7733", ROLE_TECHNICIAN)
@@ -228,7 +228,7 @@ def test_staff_can_be_onboarded_and_removed_through_the_api(tmp_path: Path) -> N
         # own machine, with no way back that does not involve a database editor.
         refused = c.delete(f"/api/staff/{tech['id']}")
         assert refused.status_code == 409
-        assert "only technician" in refused.json()["detail"]
+        assert "only admin or technician" in refused.json()["detail"]
 
 
 def test_role_can_be_changed_without_losing_the_person(tmp_path):
@@ -255,8 +255,9 @@ def test_the_last_technician_cannot_demote_themselves(tmp_path):
 def test_role_must_be_a_known_one(tmp_path):
     store = PeopleStore(tmp_path / "p.db")
     who = store.add_staff("Dr. Patel", "4417", "technician")
+    store.add_staff("Dr. Rao", "5528", "admin")  # so the guard is not what refuses
     with pytest.raises(PeopleError):
-        store.set_role(who.id, "admin")
+        store.set_role(who.id, "surgeon")
 
 
 def test_role_change_through_the_api(tmp_path: Path) -> None:
@@ -284,7 +285,9 @@ def test_role_change_through_the_api(tmp_path: Path) -> None:
         stuck = c.post(f"/api/staff/{junior['id']}/role", json={"role": "therapist"})
         assert stuck.status_code == 409
 
-        assert c.post(f"/api/staff/{junior['id']}/role", json={"role": "admin"}).status_code == 409
+        # A role this console has never heard of is refused, whoever asks.
+        assert c.post(f"/api/staff/{junior['id']}/role",
+                      json={"role": "surgeon"}).status_code == 409
         assert c.post("/api/staff/nobody/role", json={"role": "therapist"}).status_code == 409
 
 
@@ -339,3 +342,38 @@ def test_a_patient_is_found_by_name_or_by_the_id_on_their_card(tmp_path: Path) -
     assert [p["name"] for p in by_name] == ["Asha Rao"]
     assert [p["id"] for p in by_id] == [asha["id"]]
     assert nobody == []
+
+
+def test_an_admin_is_a_role_the_store_knows(tmp_path: Path) -> None:
+    from treadmill.people.store import ROLES
+
+    store = PeopleStore(tmp_path / "people.sqlite")
+    boss = store.add_staff("Dr Rao", "4729", role="admin")
+    assert boss.role == "admin"
+    assert set(ROLES) == {"admin", "therapist", "technician"}
+
+
+def test_the_last_person_who_can_calibrate_cannot_be_removed(tmp_path: Path) -> None:
+    """A clinic with nobody who can reach the service console is locked out of
+    its own machine, fixable only by editing the database by hand. The guard
+    used to count technicians; an admin reaches it too, so it counts both.
+    """
+    store = PeopleStore(tmp_path / "people.sqlite")
+    boss = store.add_staff("Dr Rao", "4729", role="admin")
+    hands = store.add_staff("Sam", "5183", role="therapist")
+
+    # The admin is the only one who can calibrate, so neither route lets go.
+    with pytest.raises(PeopleError, match="only admin or technician"):
+        store.remove_staff(boss.id)
+    with pytest.raises(PeopleError, match="only admin or technician"):
+        store.set_role(boss.id, "therapist")
+
+    # A technician covers the same ground, so now the admin can step down.
+    tech = store.add_staff("Priya", "6274", role="technician")
+    store.set_role(boss.id, "therapist")
+    assert {s.role for s in store.staff()} == {"therapist", "technician"}
+
+    # And the technician is now the last one, so they are held in place.
+    with pytest.raises(PeopleError, match="only admin or technician"):
+        store.remove_staff(tech.id)
+    assert hands.role == "therapist"

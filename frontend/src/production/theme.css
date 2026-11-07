@@ -523,3 +523,9 @@
 }
 .prod-patient-activity strong { font-size: 19px; font-weight: 700; }
 .prod-patient-activity small { font-size: 11.5px; color: var(--muted); }
+
+/* A tile the signed-in person's role does not reach. Still legible -- a
+   therapist should be able to read what is behind it and who to ask. */
+.prod-tile.barred { opacity: .45; cursor: not-allowed; }
+.prod-tile.barred:hover { border-color: var(--line); }
+.prod-tile.barred:active { transform: none; }

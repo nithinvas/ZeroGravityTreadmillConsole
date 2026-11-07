@@ -1,6 +1,7 @@
 import type { Snapshot } from "../types";
 import type { Staff } from "./LockScreen";
 import { initials, readiness } from "./parts";
+import { WHO_CAN, can, type Action } from "./permissions";
 
 /**
  * Where the console sits when nobody is using it.
@@ -27,11 +28,13 @@ interface Tile {
   icon: string;
   /** Tiles that reach patient records ask who is looking first. */
   needsSignIn: boolean;
+  /** What a signed-in person's role has to allow. Absent means anyone. */
+  needs?: Action;
 }
 
 const TILES: Tile[] = [
   { id: "new-session", title: "New Session", sub: "Register or pick a patient",
-    icon: "＋", needsSignIn: true },
+    icon: "＋", needsSignIn: true, needs: "run-sessions" },
   // The same records the Patients tile reads, arranged by session rather than
   // by person. Gating one and not the other would be arbitrary.
   { id: "archive", title: "Archive", sub: "Every session this machine has run",
@@ -47,7 +50,7 @@ const TILES: Tile[] = [
   // and hid the rest.
   { id: "treadmill", title: "Treadmill Settings",
     sub: "Calibration, belt pairing, deck height and diagnostics",
-    icon: "✸", needsSignIn: true },
+    icon: "✸", needsSignIn: true, needs: "treadmill-settings" },
 ];
 
 /** Whether reaching `where` means saying who you are first. */
@@ -72,16 +75,22 @@ export function LandingScreen({ snapshot, staff, onGo, onQuickStart, onSignIn, o
   return (
     <div className="prod-landing">
       <div className="prod-landing-tiles">
-        {TILES.map((t) => (
-          <button key={t.id} className="prod-tile" onClick={() => onGo(t.id)}>
-            <span className="prod-tile-icon" aria-hidden="true">{t.icon}</span>
-            <span className="prod-tile-text">
-              <strong>{t.title}</strong>
-              <small>{t.sub}</small>
-            </span>
-            {t.needsSignIn && !staff && <span className="prod-tile-lock">Sign in</span>}
-          </button>
-        ))}
+        {TILES.map((t) => {
+          // Signed in but the wrong job for it: say whose job it is rather than
+          // letting somebody tap a tile that will only refuse them.
+          const barred = staff !== null && t.needs !== undefined && !can(staff, t.needs);
+          return (
+            <button key={t.id} className={`prod-tile${barred ? " barred" : ""}`}
+              disabled={barred} onClick={() => onGo(t.id)}>
+              <span className="prod-tile-icon" aria-hidden="true">{t.icon}</span>
+              <span className="prod-tile-text">
+                <strong>{t.title}</strong>
+                <small>{barred && t.needs ? WHO_CAN[t.needs] : t.sub}</small>
+              </span>
+              {t.needsSignIn && !staff && <span className="prod-tile-lock">Sign in</span>}
+            </button>
+          );
+        })}
       </div>
 
       {state && (
