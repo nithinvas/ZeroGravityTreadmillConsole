@@ -70,7 +70,11 @@ export function ArchiveScreen({ onOpen, onBack }: {
               <div style={{ minWidth: 0 }}>
                 <strong>{r.patient_name || "Unnamed"}</strong>
                 {!r.patient_id && <span className="prod-tag">Quick session</span>}
-                {r.status && r.status !== "finished" && (
+                {/* "completed" is the ordinary ending and needs no badge. The
+                    ones worth flagging are a session that never finished --
+                    "recording" from a console that died mid-walk, or the
+                    "interrupted" it becomes on the next start. */}
+                {r.status && r.status !== "completed" && (
                   <span className="prod-tag warn">{r.status}</span>
                 )}
                 <div className="muted" style={{ fontSize: 12.5 }}>

@@ -45,7 +45,7 @@ type Screen =
   | { at: "patient"; id: string }
   | { at: "session-detail"; id: string; from: string }
   | { at: "wizard"; patient: Patient | null }
-  | { at: "session"; bws: number }
+  | { at: "session" }
   | { at: "report"; id: string }
   | { at: "staff" }
   /** Where "back" goes, because the service console is reached from both. */
@@ -76,7 +76,34 @@ export default function ProductionApp() {
   // A quick session has nobody signed in, so "is anyone signed in" cannot be
   // the test for whether to resume: the running session itself is.
   if (snapshot?.session && resumable) {
-    setScreen({ at: "session", bws: 0 });
+    setScreen({ at: "session" });
+  }
+
+  // Every screen that shows a patient needs a name against it. Checking here
+  // rather than at each of the half-dozen places that navigate: the report's
+  // Done button, the service console's Back, a stale screen after a reload --
+  // each of those used to land on the patient list with nobody signed in, and
+  // fixing them one at a time just moves the hole around.
+  //
+  // The quick path stays open: it creates no record, reads nothing back, and
+  // ends on a report of the session the person in front of the machine has
+  // just run.
+  const PRIVATE: Screen["at"][] = [
+    "home", "patient", "archive", "session-detail", "staff", "wizard", "service",
+  ];
+  if (PRIVATE.includes(screen.at) && !staff) {
+    return (
+      <div className="prod">
+        <TopBar snapshot={snapshot} />
+        <div className="prod-body">
+          <LockScreen
+            onSignedIn={setStaff}
+            onCancel={() => setScreen({ at: "landing" })}
+            onStopEverything={stopBelt}
+          />
+        </div>
+      </div>
+    );
   }
 
   if (screen.at === "service") {
@@ -260,7 +287,6 @@ export default function ProductionApp() {
           <SessionScreen
             snapshot={snapshot}
             session={snapshot.session}
-            bwsPercent={screen.bws}
             onFinished={(id) => setScreen({ at: "report", id })}
           />
         )}
@@ -277,7 +303,8 @@ export default function ProductionApp() {
         )}
 
         {screen.at === "report" && (
-          <ReportScreen id={screen.id} onDone={() => setScreen({ at: "home" })} />
+          <ReportScreen id={screen.id}
+            onDone={() => setScreen(staff ? { at: "home" } : { at: "landing" })} />
         )}
       </div>
     </div>
@@ -299,5 +326,5 @@ async function startSession(r: WizardResult, setScreen: (s: Screen) => void) {
     // cells and gait still record, which is most of the value.
     without_treadmill: true,
   });
-  setScreen({ at: "session", bws: r.bwsPercent });
+  setScreen({ at: "session" });
 }

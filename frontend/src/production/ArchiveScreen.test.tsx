@@ -13,12 +13,12 @@ const rows: SessionRow[] = [
   {
     id: "20261029-183038-b1a9c4bb", started_at: "2026-10-29T18:30:38",
     patient_name: "Walk-in assessment", patient_id: "", issue: null, tester: null,
-    status: "finished", duration_s: 29, distance_m: 14, steps_accepted: 41,
+    status: "completed", duration_s: 29, distance_m: 14, steps_accepted: 41,
   },
   {
     id: "20261010-164744-9376a458", started_at: "2026-10-10T16:47:44",
     patient_name: "Asha Rao", patient_id: "P-001", issue: "Post-op Knee Replacement",
-    tester: "Dr Mehta", status: "finished", duration_s: 605, distance_m: 180,
+    tester: "Dr Mehta", status: "completed", duration_s: 605, distance_m: 180,
     steps_accepted: 464,
   },
 ];
@@ -90,5 +90,19 @@ describe("the archive", () => {
     mockSessions(new Error("the console is not answering"));
     render(<ArchiveScreen onOpen={vi.fn()} onBack={vi.fn()} />);
     expect(await screen.findByRole("alert")).toBeTruthy();
+  });
+
+  it("badges only the sessions that did not finish properly", async () => {
+    mockSessions([
+      { ...rows[1], id: "a", status: "completed" },
+      { ...rows[1], id: "b", status: "interrupted", patient_name: "Half a walk" },
+    ]);
+    render(<ArchiveScreen onOpen={vi.fn()} onBack={vi.fn()} />);
+
+    await screen.findByText("Half a walk");
+    // An ordinary ending is the common case and needs no badge; every row
+    // carrying an orange one trains a therapist to ignore all of them.
+    expect(screen.queryByText("completed")).toBeNull();
+    expect(screen.getByText("interrupted")).toBeTruthy();
   });
 });

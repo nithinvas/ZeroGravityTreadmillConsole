@@ -15,16 +15,19 @@ import type { SessionLive, Snapshot } from "../types";
  * hurry — stop the belt, end the session — are never more than one press away
  * and never move.
  */
-export function SessionScreen({ snapshot, session, bwsPercent, onFinished }: {
+export function SessionScreen({ snapshot, session, onFinished }: {
   snapshot: Snapshot;
   session: SessionLive;
-  bwsPercent: number;
   onFinished: (id: string) => void;
 }) {
   const [tab, setTab] = useState<"live" | "gait" | "feet">("live");
   const [error, setError] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   const g = session.gait;
+  // Read from the session rather than from how this screen was opened. Resuming
+  // a session -- after a reload, or because it was started from somewhere else
+  // -- used to reset the header to 0% while the saved report said 40%.
+  const bws = session.condition.bws_percent ?? 0;
   const t = snapshot.treadmill;
   const controlled = t.connected && t.has_control;
 
@@ -59,7 +62,7 @@ export function SessionScreen({ snapshot, session, bwsPercent, onFinished }: {
           {fmtDuration(session.elapsed_s)}
         </div>
         <div className="muted" style={{ fontSize: 12 }}>
-          {bwsPercent}% BWS · {session.condition.speed_kph === null ? "belt stopped" : `${session.condition.speed_kph} km/h`}
+          {bws}% BWS · {session.condition.speed_kph === null ? "belt stopped" : `${session.condition.speed_kph} km/h`}
         </div>
         <button className="prod-estop" style={{ marginLeft: "auto" }} onClick={stopEverything}>
           ■ STOP BELT
@@ -72,7 +75,7 @@ export function SessionScreen({ snapshot, session, bwsPercent, onFinished }: {
         <Metric label="Stride length" value={fmtNum(g.stride_length_m, 2)} unit="m" />
         <Metric label="Distance" value={fmtNum(session.distance_m, 1)} unit="m" />
         <Metric label="Walking" value={fmtDuration(session.walking_s)} unit="of session" />
-        <Metric label="Offloading" value={String(bwsPercent)} unit="% (not applied)" tone="warn" />
+        <Metric label="Offloading" value={String(bws)} unit="% (set by hand)" tone="warn" />
       </div>
 
       {controlled && (
