@@ -6,7 +6,7 @@ import type { Snapshot } from "../types";
 import { useSocket } from "../useSocket";
 import { ArchiveScreen } from "./ArchiveScreen";
 import { HomeScreen, type Patient } from "./HomeScreen";
-import { LandingScreen, type Destination } from "./LandingScreen";
+import { LandingScreen, actionFor, type Destination } from "./LandingScreen";
 import { PatientsScreen } from "./PatientsScreen";
 import { WHO_CAN, can, type Action } from "./permissions";
 import { LockScreen, type Staff } from "./LockScreen";
@@ -109,6 +109,7 @@ export default function ProductionApp() {
         <div className="prod-body">
           <LockScreen
             onSignedIn={setStaff}
+            need={needed}
             onCancel={() => setScreen({ at: "landing" })}
             onStopEverything={stopBelt}
           />
@@ -275,6 +276,7 @@ export default function ProductionApp() {
               if (screen.next) goTo(screen.next, who);
               else setScreen(landingFor(who));
             }}
+            need={screen.next ? actionFor(screen.next) : undefined}
             onCancel={() => setScreen({ at: "landing" })}
             onStopEverything={stopBelt}
           />

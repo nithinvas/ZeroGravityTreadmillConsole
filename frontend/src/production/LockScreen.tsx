@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { getJson, postJson } from "../api";
 import { FirstRunSetup } from "./StaffScreen";
 import { Keypad, initials } from "./parts";
-import type { Role } from "./permissions";
+import { can, type Action, type Role } from "./permissions";
 
 export interface Staff {
   id: string;
@@ -14,6 +14,11 @@ export interface Staff {
 /**
  * Signing in: tap your name, four digits.
  *
+ * It asks for the job it is about to let you do, and offers only the people
+ * who hold it. Showing every name and then refusing the wrong one wastes a
+ * PIN and teaches nothing -- and "Who is running this session?" is the wrong
+ * question entirely when somebody is on their way to calibration.
+ *
  * Not a username and password. This is a shared touch screen with no keyboard,
  * used several times a day by somebody whose hands are on a patient — a
  * password here becomes a sticky note on the monitor, which is worse than no
@@ -23,8 +28,36 @@ export interface Staff {
  * Stopping the machine must never require signing in, which is why the stop
  * control stays on this screen.
  */
-export function LockScreen({ onSignedIn, onCancel, onStopEverything }: {
+/** What to ask, and who to offer, for each job behind the sign-in. */
+const ASKING: Record<Action, { title: string; sub: string; nobody: string }> = {
+  "run-sessions": {
+    title: "Who is running this session?",
+    sub: "Tap your name, then enter your PIN. A session is recorded against whoever runs it.",
+    nobody: "No therapist or admin is set up on this machine.",
+  },
+  "treadmill-settings": {
+    title: "Who is servicing the machine?",
+    sub: "Calibration and belt setup. A wrong coefficient makes every weight this "
+      + "machine reports wrong, so it is kept to the people trained for it.",
+    nobody: "No technician or admin is set up on this machine.",
+  },
+  "manage-staff": {
+    title: "Who is changing the staff list?",
+    sub: "Adding people, resetting a PIN, changing a role.",
+    nobody: "No admin is set up on this machine.",
+  },
+};
+
+const ANYONE = {
+  title: "Who is signing in?",
+  sub: "Tap your name, then enter your PIN. Reading a patient's history needs no sign-in.",
+  nobody: "Nobody is set up on this machine yet.",
+};
+
+export function LockScreen({ onSignedIn, need, onCancel, onStopEverything }: {
   onSignedIn: (who: Staff) => void;
+  /** The job being signed in for. Narrows the list to the people who hold it. */
+  need?: Action;
   /** Back to the landing screen, where a session can still be started without this. */
   onCancel?: () => void;
   onStopEverything?: () => void;
@@ -33,6 +66,9 @@ export function LockScreen({ onSignedIn, onCancel, onStopEverything }: {
   const [picked, setPicked] = useState<Staff | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const asking = need ? ASKING[need] : ANYONE;
+  // Only the people who can do the thing on the other side of this screen.
+  const allowed = (staff ?? []).filter((s) => (need ? can(s, need) : true));
 
   useEffect(() => {
     getJson<Staff[]>("/api/staff").then(setStaff, (e: Error) => setError(e.message));
@@ -55,15 +91,21 @@ export function LockScreen({ onSignedIn, onCancel, onStopEverything }: {
   return (
     <div className="prod-lock">
       <div className="prod-lock-inner">
-        <h1>Who is running this session?</h1>
-        <p className="muted">
-          Tap your name, then enter your PIN. Signing in is what gives a session
-          a patient record and a history; it is not needed to run one.
-        </p>
+        <h1>{asking.title}</h1>
+        <p className="muted">{asking.sub}</p>
 
         {error && <div className="prod-error" role="alert">{error}</div>}
 
         {staff === null && <p className="muted">Loading…</p>}
+
+        {staff !== null && staff.length > 0 && allowed.length === 0 && (
+          <div className="prod-empty">
+            <strong>{asking.nobody}</strong>
+            <div className="muted" style={{ marginTop: 6, fontSize: 13 }}>
+              An admin can change somebody&apos;s role on the Staff screen.
+            </div>
+          </div>
+        )}
 
         {staff !== null && staff.length === 0 && (
           <FirstRunSetup onCreated={() => {
@@ -72,7 +114,7 @@ export function LockScreen({ onSignedIn, onCancel, onStopEverything }: {
         )}
 
         <div className="prod-staff">
-          {(staff ?? []).map((s) => (
+          {allowed.map((s) => (
             <button key={s.id} className={picked?.id === s.id ? "on" : ""}
               onClick={() => { setPicked(s); setError(null); }}>
               <div className="prod-avatar">{initials(s.name)}</div>

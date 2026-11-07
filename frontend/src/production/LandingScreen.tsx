@@ -58,6 +58,12 @@ export function needsSignIn(where: Destination): boolean {
   return TILES.find((t) => t.id === where)?.needsSignIn ?? true;
 }
 
+/** Which job `where` belongs to, so the sign-in screen can offer only those. */
+export function actionFor(where: Destination): Action | undefined {
+  if (where === "service") return "treadmill-settings";
+  return TILES.find((t) => t.id === where)?.needs;
+}
+
 export function LandingScreen({ snapshot, staff, onGo, onQuickStart, onSignIn, onSignOut,
   onStopEverything }: {
   snapshot: Snapshot | null;
