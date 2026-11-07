@@ -15,6 +15,10 @@ import { initials } from "./parts";
  * Each row carries how many sessions the patient has done and when the last
  * one was. A list of names and ages tells a therapist nothing they did not
  * already know walking up to the machine.
+ *
+ * Nobody is registered from here. This screen reads; a patient comes into
+ * existence as part of starting their first session, which is the one moment
+ * somebody is standing at the machine to be measured.
  */
 
 interface PatientRow extends Patient {
@@ -35,9 +39,8 @@ function lastSeen(iso: string | null): string {
     { day: "numeric", month: "short", year: "numeric" })}`;
 }
 
-export function PatientsScreen({ onOpen, onNew, onBack }: {
+export function PatientsScreen({ onOpen, onBack }: {
   onOpen: (p: Patient) => void;
-  onNew: () => void;
   onBack: () => void;
 }) {
   const [rows, setRows] = useState<PatientRow[] | null>(null);
@@ -66,7 +69,6 @@ export function PatientsScreen({ onOpen, onNew, onBack }: {
           placeholder="Search by name or patient ID"
           aria-label="Search by name or patient ID"
           value={query} onChange={(e) => setQuery(e.target.value)} />
-        <button className="prod-btn primary" onClick={onNew}>＋ New patient</button>
       </div>
 
       {error && <div className="prod-error" role="alert">{error}</div>}
@@ -77,7 +79,7 @@ export function PatientsScreen({ onOpen, onNew, onBack }: {
           <div className="prod-empty">
             {query.trim()
               ? <>Nobody matches “{query.trim()}”.</>
-              : <>No patients yet. Tap <strong>New patient</strong> to add the first.</>}
+              : <>No patients yet. They are registered when a session is started.</>}
           </div>
         )}
         {(rows ?? []).map((p) => (

@@ -33,7 +33,7 @@ function mockPatients(result: typeof people | Error = people) {
 }
 
 function open() {
-  const props = { onOpen: vi.fn(), onNew: vi.fn(), onBack: vi.fn() };
+  const props = { onOpen: vi.fn(), onBack: vi.fn() };
   render(<PatientsScreen {...props} />);
   return props;
 }
@@ -102,8 +102,17 @@ describe("the patients list", () => {
   it("names the search that found nobody", async () => {
     mockPatients([]);
     open();
-    render(<div />);
     expect(await screen.findByText(/No patients yet/i)).toBeTruthy();
+  });
+
+  it("does not offer to register anybody", async () => {
+    // This screen reads. A patient comes into existence as part of starting
+    // their first session, which is the moment somebody is at the machine to
+    // be measured -- and that path asks who is running it.
+    mockPatients();
+    open();
+    await screen.findByText("Asha Rao");
+    expect(screen.queryByText(/New patient/i)).toBeNull();
   });
 
   it("reports a failure rather than showing an empty list", async () => {

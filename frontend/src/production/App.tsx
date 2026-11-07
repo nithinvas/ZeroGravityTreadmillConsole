@@ -94,7 +94,7 @@ export default function ProductionApp() {
   // against them. Reading a patient's history does not: it changes nothing, and
   // a PIN between a therapist and "how did she do last week?" is a PIN they
   // will work around.
-  const PRIVATE: Screen["at"][] = ["home", "archive", "staff", "wizard", "service"];
+  const PRIVATE: Screen["at"][] = ["home", "staff", "wizard", "service"];
   if (PRIVATE.includes(screen.at) && !staff) {
     return (
       <div className="prod">
@@ -157,15 +157,16 @@ export default function ProductionApp() {
 
   /** Where a tile goes, and whether it stops for a PIN on the way. */
   const goTo = (where: Destination, who = staff) => {
-    // Reading a patient's history changes nothing, so it is open.
+    // Reading the records changes nothing, so both ways of reading them -- by
+    // person, or by session -- are open.
     if (where === "patients") return setScreen({ at: "patients" });
+    if (where === "archive") return setScreen({ at: "archive" });
     // Everything else is: starting a session, editing a record, and above all
     // the service console, which holds calibration -- and calibration is every
     // weight this machine reports. The quick start is the other open path, and
     // it creates no record and reads nothing back.
     if (!who) return setScreen({ at: "lock", next: where });
     if (where === "new-session") return setScreen({ at: "home" });
-    if (where === "archive") return setScreen({ at: "archive" });
     if (where === "treadmill" || where === "service") {
       return setScreen({ at: "service", from: "landing" });
     }
@@ -237,7 +238,6 @@ export default function ProductionApp() {
         {screen.at === "patients" && (
           <PatientsScreen
             onOpen={(p) => setScreen({ at: "patient", id: p.id })}
-            onNew={() => setScreen({ at: "wizard", patient: null })}
             onBack={() => setScreen({ at: "landing" })}
           />
         )}

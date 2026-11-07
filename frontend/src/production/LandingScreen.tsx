@@ -32,8 +32,10 @@ interface Tile {
 const TILES: Tile[] = [
   { id: "new-session", title: "New Session", sub: "Register or pick a patient",
     icon: "＋", needsSignIn: true },
+  // The same records the Patients tile reads, arranged by session rather than
+  // by person. Gating one and not the other would be arbitrary.
   { id: "archive", title: "Archive", sub: "Every session this machine has run",
-    icon: "▤", needsSignIn: true },
+    icon: "▤", needsSignIn: false },
   // Reading a patient's history is not the same as acting on the machine, and
   // a therapist looking up "how did she do last week?" between patients should
   // not have to stop and type a PIN. Nothing here changes anything.

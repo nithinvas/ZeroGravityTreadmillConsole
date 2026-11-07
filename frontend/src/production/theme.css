@@ -510,6 +510,9 @@
   padding: 20px clamp(16px, 3vw, 32px);
 }
 .prod-list-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+/* The search box takes the room that is left and gives it back when there is
+   none, rather than running off the edge of a narrower screen. */
+.prod-list-head .prod-input { flex: 1 1 220px; min-width: 0; }
 .prod-list-body {
   margin-top: 16px; min-height: 0; overflow: auto;
   display: grid; gap: 10px; align-content: start;

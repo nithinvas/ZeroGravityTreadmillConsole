@@ -49,19 +49,23 @@ describe("the landing screen", () => {
     // Starting a session, the archive, and the belt -- whose pairing lives in
     // the service console beside calibration, and calibration is every weight
     // this machine reports.
-    for (const where of ["new-session", "archive", "treadmill"] as const) {
+    for (const where of ["new-session", "treadmill"] as const) {
       expect(needsSignIn(where)).toBe(true);
     }
-    expect(screen.getAllByText("Sign in")).toHaveLength(4); // 3 badges + the button
+    expect(screen.getAllByText("Sign in")).toHaveLength(3); // 2 badges + the button
   });
 
-  it("lets anyone read a patient's history", () => {
-    // It changes nothing, and a PIN between a therapist and "how did she do
-    // last week?" is a PIN they will work around.
+  it("lets anyone read the records, by person or by session", () => {
+    // Reading changes nothing, and a PIN between a therapist and "how did she
+    // do last week?" is a PIN they will work around. Gating one of these two
+    // views and not the other would be arbitrary.
     open(ready);
-    expect(needsSignIn("patients")).toBe(false);
-    const tile = screen.getByText("Patients").closest("button");
-    expect(tile?.textContent).not.toContain("Sign in");
+    for (const where of ["patients", "archive"] as const) {
+      expect(needsSignIn(where)).toBe(false);
+      const tile = screen.getByText(where === "patients" ? "Patients" : "Archive")
+        .closest("button");
+      expect(tile?.textContent).not.toContain("Sign in");
+    }
   });
 
   it("drops the badges once somebody has signed in", () => {
