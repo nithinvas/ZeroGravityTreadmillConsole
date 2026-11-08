@@ -66,6 +66,7 @@ export interface Snapshot {
   simulator: "walking" | "static" | "empty" | null;
   treadmill: TreadmillState;
   height: HeightState;
+  bws: BwsState;
   capabilities: Capabilities;
   session: SessionLive | null;
 }
@@ -83,6 +84,78 @@ export interface Capabilities {
   /** The air pump, pressure sensor and balloon. Prototype hardware; false today. */
   body_weight_support: boolean;
   treadmill: boolean;
+}
+
+/** One point the calibration sweep stopped at and recorded. */
+export interface OffloadPoint {
+  /** Where it actually landed, not the round number it aimed for. */
+  offload_percent: number;
+  gauge_psi: number;
+  /** Triac percentage, which is a phase delay — not a power and not linear. */
+  power_percent: number;
+  deck_kg: number;
+  at_s: number;
+}
+
+export interface BwsState {
+  /** False unless the console was started with --pump usb on link firmware. */
+  available: boolean;
+  state: "unavailable" | "idle" | "taring" | "calibrating" | "holding" | "manual" | "fault";
+  /** Why the pump was stopped. Latched: it needs re-arming by hand. */
+  fault: string;
+  /** What to tell the person on the deck right now. */
+  prompt: string;
+  /** What was last commanded. The board never reports its triac back. */
+  power_percent: number;
+  /** Chamber pressure above the room. Null until the sensor has been tared. */
+  gauge_psi: number | null;
+  /** Straight from the sensor, about 14.7 at rest. */
+  absolute_psi: number | null;
+  ambient_psi: number | null;
+  /** The sensor truly updates about four times a second. False means it stopped. */
+  pressure_fresh: boolean;
+  /** The reading has hit the top of the sensor's range and means nothing. */
+  saturated: boolean;
+  tared: boolean;
+  calibrated: boolean;
+  ceiling_psi: number;
+  target_offload: number | null;
+  settled: boolean;
+  deck_kg: number | null;
+  deck_stable: boolean | null;
+  /** From the load cells, against this session's baseline. The truth, not the target. */
+  measured_offload: number | null;
+  calibration: {
+    phase: string;
+    prompt: string;
+    point_index: number;
+    points_total: number;
+    target_percent: number | null;
+    power_percent: number;
+    baseline_kg: number | null;
+    retries: number;
+    error: string;
+    elapsed_s: number;
+    timings: Record<string, number>;
+    recorded: OffloadPoint[];
+  } | null;
+  mapping: {
+    /** psi per percentage point of offload. */
+    slope: number;
+    intercept: number;
+    baseline_kg: number;
+    ambient_psi: number;
+    created_at: string;
+    max_offload_percent: number;
+    quality: {
+      r_squared: number;
+      max_residual_psi: number;
+      max_residual_fraction: number;
+      ok: boolean;
+      problem: string;
+    };
+    points: OffloadPoint[];
+  } | null;
 }
 
 export interface HeightState {

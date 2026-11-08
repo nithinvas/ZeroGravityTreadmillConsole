@@ -311,3 +311,56 @@ canvas.chart.short { height: 140px; }
 .key.primary { background: var(--accent, #2f6f9f); border-color: var(--accent, #2f6f9f); color: #fff; }
 /* The docked keyboard must never sit on top of the last field on a page. */
 body:has(.keyboard) main { padding-bottom: 340px; }
+
+/* ---- offload bring-up -------------------------------------------------- */
+/* A technician's screen. The warning is part of the layout rather than a
+   dismissible banner, because what it says stays true for as long as this
+   firmware is on the board. */
+.warn-box {
+  border: 1px solid var(--warn, #b4690e);
+  border-left-width: 4px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--warn, #b4690e) 8%, transparent);
+  padding: 12px 14px;
+  margin: 12px 0 16px;
+  font-size: 13px;
+}
+.warn-box ul { margin: 8px 0 0; padding-left: 20px; }
+.warn-box li { margin: 4px 0; }
+
+.panel.offload h3 { margin: 22px 0 4px; font-size: 14px; }
+.panel.offload .row { display: flex; gap: 10px; align-items: center; margin: 8px 0; }
+.panel.offload p.muted { margin: 4px 0 8px; font-size: 13px; }
+.panel.offload .prompt {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent, #2f6fd0) 10%, transparent);
+  font-weight: 600;
+}
+
+.readouts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.readout {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.readout.warn { border-color: var(--warn, #b4690e); }
+.readout .l { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.65; }
+.readout .v { font-size: 20px; font-weight: 700; line-height: 1.2; }
+.readout .u { font-size: 11px; opacity: 0.65; }
+
+.cal-progress { margin: 10px 0; }
+.cal-progress .dots { display: flex; gap: 6px; margin: 10px 0; }
+.cal-progress .dots .dot {
+  width: 12px; height: 12px; border-radius: 50%;
+  border: 1px solid var(--line); background: transparent;
+}
+.cal-progress .dots .dot.on { background: var(--ok, #2e7d32); border-color: var(--ok, #2e7d32); }
+
+.mapping { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }

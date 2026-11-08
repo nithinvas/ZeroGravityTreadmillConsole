@@ -68,6 +68,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         ConsoleConfig(data_dir=data_dir, nominal_rate_hz=args.nominal_rate, protocol=protocol),
         make_treadmill(args),
         make_height(args, source),
+        make_bws(args, source),
     )
     ui_dir = default_ui_dir()
     if ui_dir is None:
@@ -114,8 +115,12 @@ def make_source(args: argparse.Namespace) -> Any:
         from treadmill.device.simulator import SimulatedBoard
         return SimulatedBoard(rate_hz=args.nominal_rate, packing_bug=args.source == "sim-bug")
     if args.source == "sim-link":
+        from treadmill.bws.chamber import ChamberModel
         from treadmill.device.simulator import SimulatedLinkBoard
-        return SimulatedLinkBoard(rate_index=nearest_rate_index(args.nominal_rate))
+        # A chamber, so the pump and the pressure sensor are there too and the
+        # whole offload procedure can be walked through without a rig.
+        return SimulatedLinkBoard(rate_index=nearest_rate_index(args.nominal_rate),
+                                  chamber=ChamberModel())
     if args.source == "replay":
         from treadmill.device.replay import ReplaySource
         if not args.replay:
@@ -143,6 +148,33 @@ def make_height(args: argparse.Namespace, source: Any) -> Any:
         return HeightController(None)
     from treadmill.height.link import UsbHeightLink
     return HeightController(UsbHeightLink(source))
+
+
+def make_bws(args: argparse.Namespace, source: Any) -> Any:
+    """The air pump and its pressure sensor, or nothing.
+
+    Off unless asked for. The pump has no watchdog and no vent, so a console
+    that can drive it is a console someone has decided to stand next to --
+    that decision is a flag on the command line, not a default.
+    """
+    from treadmill.bws.controller import BwsController
+
+    if args.pump == "none":
+        return BwsController(None)
+    if Protocol(str(args.protocol)) is not Protocol.LINK:
+        print("note: the air pump needs --protocol link; the older firmware has "
+              "no pump or pressure support", file=sys.stderr)
+        return BwsController(None)
+    if getattr(source, "queue_payload", None) is None:
+        print(f"note: the '{source.name}' source cannot send commands, so the air "
+              "pump is unavailable", file=sys.stderr)
+        return BwsController(None)
+    from treadmill.bws.link import UsbBwsLink
+    print("WARNING: the air pump is enabled. The board has no watchdog and the "
+          "chamber has no vent, so if this console stops the pump keeps running. "
+          "Stay with the machine and keep the mains switch within reach.",
+          file=sys.stderr)
+    return BwsController(UsbBwsLink(source))
 
 
 def make_treadmill(args: argparse.Namespace) -> Any:
@@ -371,6 +403,9 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--port", type=int, default=8080)
     serve.add_argument("--height", choices=["usb", "sim", "none"], default="usb",
                        help="belt-height control: over the board's USB link, simulated, or none")
+    serve.add_argument("--pump", choices=["usb", "none"], default="none",
+                       help="air pump and pressure sensor over the board's link "
+                            "(needs --protocol link); off by default")
     serve.add_argument("--treadmill", choices=["ble", "sim", "none"], default="ble",
                        help="treadmill control: real Bluetooth, a simulated machine, or none")
     serve.add_argument("--treadmill-address",

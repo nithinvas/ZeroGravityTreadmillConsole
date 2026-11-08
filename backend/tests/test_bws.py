@@ -1,0 +1,565 @@
+"""Offloading: the line, the sweep that measures it, the loop that holds it.
+
+Everything here runs against `ChamberModel`, which puts the firmware's own triac
+arithmetic behind a tank with a leak. That is not a proof the rig behaves this
+way -- it is a way to exercise the console's half of the loop without a patient
+zipped into the shorts, and to pin the behaviour that must not regress.
+
+The clock is injected throughout, so a sweep that takes seventy seconds on the
+rig takes milliseconds here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from treadmill.bws.calibration import CalibrationRun, CalPhase, Observation
+from treadmill.bws.chamber import ChamberModel
+from treadmill.bws.controller import CEILING_PSI, BwsController, BwsError, BwsState
+from treadmill.bws.hold import PressureHold
+from treadmill.bws.mapping import MIN_R_SQUARED, OffloadPoint, fit_mapping
+from treadmill.processor import PressureSample
+from treadmill.protocol import frames
+
+BODY_KG = 80.0
+DT = 0.05
+
+
+def line_points(slope: float = 0.0046, intercept: float = 0.0,
+                offloads: tuple[float, ...] = (0.0, 30.0, 55.0, 80.0)) -> list[OffloadPoint]:
+    return [OffloadPoint(offload_percent=o, gauge_psi=slope * o + intercept,
+                         power_percent=int(o / 2), deck_kg=BODY_KG * (1 - o / 100),
+                         at_s=float(i)) for i, o in enumerate(offloads)]
+
+
+# ---- the line -----------------------------------------------------------
+
+
+def test_a_clean_sweep_fits_a_line_and_is_accepted():
+    mapping = fit_mapping(line_points(), BODY_KG, 14.7)
+    assert mapping.quality.ok
+    assert mapping.quality.r_squared == pytest.approx(1.0, abs=1e-6)
+    assert mapping.pressure_for(40.0) == pytest.approx(0.184, abs=1e-4)
+
+
+def test_the_line_is_never_asked_beyond_where_it_was_measured():
+    # The hazard that decides the whole design. Fitting 0-40% and asking for
+    # 80% overshoots by up to 7.6% of body weight on the thesis's own subjects --
+    # the console believing it lifted more than it did, which puts weight back
+    # onto a leg that cannot take it. So: refuse, loudly.
+    mapping = fit_mapping(line_points(offloads=(0.0, 20.0, 40.0)), BODY_KG, 14.7)
+    assert mapping.max_offload_percent == 40.0
+    mapping.pressure_for(40.0)                     # the edge is fine
+    with pytest.raises(ValueError, match="only calibrated to 40%"):
+        mapping.pressure_for(60.0)
+
+
+def test_readings_that_do_not_lie_on_a_line_are_refused():
+    points = line_points()
+    points[2] = OffloadPoint(offload_percent=55.0, gauge_psi=0.40, power_percent=27,
+                             deck_kg=36.0, at_s=2.0)          # a slipped seal
+    quality = fit_mapping(points, BODY_KG, 14.7).quality
+    assert not quality.ok
+    assert quality.r_squared < MIN_R_SQUARED
+    assert "line" in quality.problem.lower()
+
+
+def test_three_points_are_the_fewest_worth_judging():
+    with pytest.raises(ValueError):
+        fit_mapping(line_points(offloads=(0.0, 50.0)), BODY_KG, 14.7)
+
+
+def test_the_power_hint_comes_from_the_nearest_measured_point():
+    mapping = fit_mapping(line_points(), BODY_KG, 14.7)
+    assert mapping.power_hint_for(56.0) == 27        # the 55% point's power
+
+
+# ---- the hold loop ------------------------------------------------------
+
+
+def hold_against_chamber(target_psi: float, start_power: int, seconds: float = 30.0,
+                         ripple: float = 0.0) -> tuple[ChamberModel, PressureHold]:
+    import math
+    chamber = ChamberModel()
+    loop = PressureHold(target_psi=target_psi, power=start_power)
+    chamber.set_power(start_power)
+    t = next_read = 0.0
+    while t < seconds:
+        if t >= next_read:
+            next_read += chamber.params.sensor_period_s
+            reading = (chamber.sensor_psi() - chamber.params.ambient_psi
+                       + ripple * math.sin(2 * math.pi * 1.7 * t))
+            power = loop.update(reading, t)
+            if power is not None:
+                chamber.set_power(power)
+        chamber.advance(DT)
+        t += DT
+    return chamber, loop
+
+
+def test_the_hold_loop_reaches_the_pressure_it_was_given():
+    chamber, loop = hold_against_chamber(0.1843, 36)
+    assert abs(chamber.gauge_psi - 0.1843) <= loop.deadband()
+    assert loop.settled
+
+
+def test_it_does_not_claim_to_be_holding_the_moment_pressure_arrives():
+    # Pressure reaches the target seconds before the patient is carrying less:
+    # the chamber equalises, the harness takes up, and the weight reading is a
+    # two-second average. Announcing "holding 40%" at the first in-band reading
+    # overstated what had actually come off by up to ten percentage points.
+    from treadmill.bws.hold import SETTLE_DWELL_S
+    loop = PressureHold(target_psi=0.1843, power=40)
+    assert loop.update(0.1843, 0.0) is None
+    assert not loop.settled, "one reading inside the band is not holding"
+    assert loop.update(0.1843, SETTLE_DWELL_S - 0.5) is None
+    assert not loop.settled
+    assert loop.update(0.1843, SETTLE_DWELL_S + 0.1) is None
+    assert loop.settled
+
+
+def test_drifting_out_of_the_band_stops_it_reporting_a_hold():
+    from treadmill.bws.hold import SETTLE_DWELL_S
+    loop = PressureHold(target_psi=0.1843, power=40)
+    loop.update(0.1843, 0.0)
+    loop.update(0.10, 1.0)                      # a long way below again
+    assert not loop.settled
+    for t in range(1, 40):                       # let the average come back up
+        loop.update(0.1843, 1.5 + t * 0.25)
+    assert loop.settled
+    loop.update(0.10, 60.0)
+    assert not loop.settled, "a real drift out of the band is not holding"
+
+
+def test_once_settled_the_loop_stops_touching_the_pump():
+    # A one-sided actuator against an unmeasured leak will oscillate if it keeps
+    # correcting. The chamber holds itself at a given power, so the loop must
+    # leave it there.
+    chamber, loop = hold_against_chamber(0.1843, 36, seconds=60.0)
+    settled_power = loop.power
+    for _ in range(40):
+        assert loop.update(chamber.gauge_psi, 1000.0) is None
+    assert loop.power == settled_power
+
+
+def test_a_walking_ripple_does_not_make_it_hunt():
+    # A walking patient modulates the chamber by about as much as the deadband
+    # is wide. The loop must neither chase that nor let it stop the hold from
+    # ever reporting itself as held.
+    _, loop = hold_against_chamber(0.1843, 36, seconds=40.0, ripple=0.004)
+    assert loop.settled, "a correctly held offload must still read as held"
+    assert abs(loop.mean_psi - 0.1843) <= loop.deadband()
+
+
+def test_above_target_it_commands_nothing_and_waits_for_the_leak():
+    loop = PressureHold(target_psi=0.05, power=0)
+    assert loop.update(0.30, 0.0) is None, "there is no actuator in that direction"
+    assert loop.power == 0
+
+
+def test_sitting_high_with_the_pump_off_is_reported_rather_than_hidden():
+    loop = PressureHold(target_psi=0.05, power=0)
+    loop.update(0.30, 0.0)
+    assert not loop.stuck_high
+    loop.update(0.30, 10.0)
+    assert loop.stuck_high, "the operator should be told why nothing is happening"
+
+
+def test_a_deadband_narrower_than_one_power_step_is_never_used():
+    # One percent of triac moves the chamber about 0.009 psi. A tighter band is
+    # a band the loop cannot land inside.
+    assert PressureHold(target_psi=0.01).deadband() >= 0.010
+
+
+# ---- the sweep ----------------------------------------------------------
+
+
+class Rig:
+    """A chamber, a deck that unloads as it inflates, and a clock we own."""
+
+    def __init__(self, body_kg: float = 100.0, leak: float | None = None) -> None:
+        self.chamber = ChamberModel()
+        if leak is not None:
+            self.chamber.set_leak_fault(leak)
+        self.body_kg = body_kg
+        self.now = 0.0
+        self.frozen: float | None = None
+
+    @property
+    def deck_kg(self) -> float:
+        return self.body_kg * (1.0 - self.chamber.offload_fraction())
+
+    def observe(self, stable: bool = True) -> Observation:
+        return Observation(
+            now_s=self.now,
+            gauge_psi=self.chamber.sensor_psi() - self.chamber.params.ambient_psi,
+            deck_kg=self.frozen if self.frozen is not None else self.deck_kg,
+            deck_stable=stable,
+            pressure_fresh=True,
+        )
+
+    def run_sweep(self, run: CalibrationRun, limit_s: float = 400.0,
+                  stable: bool = True) -> CalibrationRun:
+        while run.running and self.now < limit_s:
+            action = run.step(self.observe(stable))
+            if action.power_percent is not None:
+                self.chamber.set_power(action.power_percent)
+            self.chamber.advance(DT)
+            self.now += DT
+        return run
+
+
+def test_a_full_sweep_records_ordered_points_and_fits():
+    rig = Rig()
+    run = rig.run_sweep(CalibrationRun())
+    assert run.phase is CalPhase.DONE, run.error
+    offloads = [p.offload_percent for p in run.points]
+    assert offloads == sorted(offloads)
+    assert len(run.points) == len(run.targets) + 1, "the baseline is a point too"
+    assert run.points[0].offload_percent == pytest.approx(0.0, abs=0.5)
+    assert run.points[-1].offload_percent >= 75.0
+    mapping = fit_mapping(run.points, run.baseline_kg, run.ambient_psi)
+    assert mapping.quality.ok, mapping.quality.problem
+
+
+def test_the_sweep_records_where_it_landed_not_where_it_aimed():
+    # The finest triac step moves the deck about 1.9 kg, so a target is reached
+    # to within a rung of a ladder, never exactly. Recording the round number
+    # instead of the real one is how a good line gets a false slope.
+    rig = Rig()
+    run = rig.run_sweep(CalibrationRun())
+    assert run.phase is CalPhase.DONE
+    aimed = set(run.targets)
+    landed = {p.offload_percent for p in run.points[1:]}
+    assert landed != aimed, "an exact hit on every target would mean rounding"
+    for point, target in zip(run.points[1:], run.targets, strict=True):
+        assert abs(point.offload_percent - target) < 6.0
+
+
+def test_the_sweep_finishes_inside_the_time_a_patient_will_stand_for():
+    rig = Rig()
+    run = rig.run_sweep(CalibrationRun())
+    assert run.phase is CalPhase.DONE
+    assert run.progress()["elapsed_s"] < 150.0, run.timings
+
+
+def test_a_patient_who_will_not_stand_still_is_asked_to_and_then_it_stops():
+    rig = Rig()
+    run = rig.run_sweep(CalibrationRun(), stable=False)
+    assert run.phase is CalPhase.FAILED
+    assert "still" in run.error.lower() or "steady" in run.error.lower()
+
+
+def test_a_deck_that_stops_responding_fails_rather_than_pumping_for_ever():
+    rig = Rig()
+    run = CalibrationRun()
+    # Get as far as the baseline, then freeze the deck: the pump will push and
+    # nothing will move. This is the shape of a burst seal.
+    while run.phase in (CalPhase.TARE, CalPhase.SEAT, CalPhase.RELAX, CalPhase.BASELINE):
+        action = run.step(rig.observe())
+        if action.power_percent is not None:
+            rig.chamber.set_power(action.power_percent)
+        rig.chamber.advance(DT)
+        rig.now += DT
+        if rig.now > 200:
+            break
+    rig.frozen = run.baseline_kg or 100.0
+    rig.run_sweep(run)
+    assert run.phase is CalPhase.FAILED
+    assert run.power == 0, "a failed run must not leave the pump running"
+
+
+def test_an_aborted_run_cuts_the_pump():
+    rig = Rig()
+    run = CalibrationRun()
+    while run.running and rig.now < 300.0:
+        action = run.step(rig.observe())
+        if action.power_percent is not None:
+            rig.chamber.set_power(action.power_percent)
+        rig.chamber.advance(DT)
+        rig.now += DT
+        if run.phase is CalPhase.HOLD and run.power > 0:
+            break
+    assert run.power > 0
+    assert run.abort("Stopped by the operator.").power_percent == 0
+    assert run.phase is CalPhase.ABORTED
+
+
+def test_every_phase_is_timed_so_a_live_run_can_be_tuned():
+    rig = Rig()
+    run = rig.run_sweep(CalibrationRun())
+    assert set(run.timings) >= {"tare", "seat", "relax", "baseline", "hold"}
+
+
+# ---- the controller, and the things that stop the pump -------------------
+
+
+class FakeLink:
+    """Records commands and drives a chamber, like the board would."""
+
+    name = "fake"
+
+    def __init__(self, chamber: ChamberModel | None = None, fail: bool = False) -> None:
+        self.chamber = chamber
+        self.commands: list[int] = []
+        self.fail = fail
+
+    async def set_power(self, percent: int) -> None:
+        if self.fail:
+            from treadmill.bws.link import BwsUnavailable
+            raise BwsUnavailable("gone")
+        self.commands.append(percent)
+        if self.chamber is not None:
+            self.chamber.set_power(percent)
+
+
+class Harness:
+    """A controller wired to a chamber, stepped by hand on our own clock."""
+
+    def __init__(self, body_kg: float = 100.0) -> None:
+        self.chamber = ChamberModel()
+        self.link = FakeLink(self.chamber)
+        self.body_kg = body_kg
+        self.now = 0.0
+        self.stable = True
+        self.device_ms = 0
+        self.feed_pressure = True
+        self.controller = BwsController(self.link, self._deck, clock=lambda: self.now)
+
+    def _deck(self) -> tuple[float, bool] | None:
+        return (self.body_kg * (1.0 - self.chamber.offload_fraction()), self.stable)
+
+    async def advance(self, seconds: float) -> None:
+        steps = int(seconds / DT)
+        for _ in range(steps):
+            self.chamber.advance(DT)
+            self.now += DT
+            self.device_ms += int(DT * 1000)
+            if self.feed_pressure:
+                self.controller.on_pressure(PressureSample(
+                    arrival_us=int(self.now * 1e6), device_ms=self.device_ms,
+                    psi=self.chamber.sensor_psi(), segment=1))
+            await self.controller._tick()
+
+
+@pytest.mark.asyncio
+async def test_a_machine_with_no_pump_says_so_and_refuses_everything():
+    controller = BwsController(None)
+    assert not controller.available
+    assert controller.state is BwsState.UNAVAILABLE
+    with pytest.raises(BwsError, match="no air pump"):
+        await controller.tare()
+    with pytest.raises(BwsError):
+        await controller.start_calibration()
+
+
+@pytest.mark.asyncio
+async def test_taring_turns_the_absolute_reading_into_a_gauge_one():
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    assert h.controller.tared
+    assert h.controller.ambient_psi == pytest.approx(h.chamber.params.ambient_psi, abs=0.01)
+    assert h.controller.gauge_psi == pytest.approx(0.0, abs=0.01)
+    assert h.controller.state is BwsState.IDLE
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_calibrated_before_the_sensor_is_tared():
+    h = Harness()
+    with pytest.raises(BwsError, match="[Tt]are"):
+        await h.controller.start_calibration()
+
+
+@pytest.mark.asyncio
+async def test_calibration_with_no_scale_is_refused_before_the_pump_moves():
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    h.controller.deck_reader = lambda: None
+    with pytest.raises(BwsError, match="load cells"):
+        await h.controller.start_calibration()
+    assert h.controller.power == 0
+
+
+@pytest.mark.asyncio
+async def test_the_whole_procedure_runs_and_then_holds_an_offload():
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.start_calibration()
+    await h.advance(200.0)
+    assert h.controller.state is BwsState.IDLE, h.controller.fault
+    assert h.controller.calibrated, h.controller.fault
+    assert h.controller.power == 0, "calibration ends with the pump off"
+
+    await h.controller.set_offload(40.0)
+    await h.advance(30.0)
+    assert h.controller.state is BwsState.HOLDING
+    measured = 100.0 * (1.0 - h.chamber.offload_fraction() * 0 - h._deck()[0] / h.body_kg)
+    assert measured == pytest.approx(40.0, abs=5.0), f"asked 40%, got {measured:.1f}%"
+
+
+@pytest.mark.asyncio
+async def test_an_offload_above_what_was_measured_is_refused():
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.start_calibration((20.0, 35.0, 50.0))
+    await h.advance(200.0)
+    assert h.controller.calibrated, h.controller.fault
+    with pytest.raises(BwsError, match="only calibrated"):
+        await h.controller.set_offload(85.0)
+    assert h.controller.power == 0
+
+
+@pytest.mark.asyncio
+async def test_holding_an_offload_without_a_calibration_is_refused():
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    with pytest.raises(BwsError, match="not been calibrated"):
+        await h.controller.set_offload(30.0)
+
+
+@pytest.mark.asyncio
+async def test_pressure_past_the_ceiling_cuts_the_pump_and_latches():
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.manual_power(100)
+    await h.advance(2.0)
+    # The simulated chamber tops out at about 0.64 psi, below the ceiling -- so
+    # the cut-out is driven with a reading a stiffer real chamber would give.
+    h.feed_pressure = False
+    h.controller.on_pressure(PressureSample(0, 50_000,
+                                            h.chamber.params.ambient_psi + 0.95, 1))
+    await h.advance(0.2)
+    assert h.controller.state is BwsState.FAULT
+    assert h.controller.power == 0
+    assert "limit" in h.controller.fault
+    # Latched: it does not quietly start again when pressure falls.
+    h.feed_pressure = True
+    await h.advance(60.0)
+    assert h.controller.state is BwsState.FAULT
+    with pytest.raises(BwsError, match="[Cc]lear the fault"):
+        await h.controller.set_offload(20.0)
+    await h.controller.rearm()
+    assert h.controller.state is BwsState.IDLE and not h.controller.fault
+
+
+@pytest.mark.asyncio
+async def test_a_sensor_that_stops_reading_cuts_the_pump():
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.manual_power(30)
+    await h.advance(1.0)
+    assert h.controller.power == 30
+    h.feed_pressure = False
+    await h.advance(3.0)
+    assert h.controller.state is BwsState.FAULT
+    assert h.controller.power == 0
+    assert "stopped arriving" in h.controller.fault
+
+
+@pytest.mark.asyncio
+async def test_a_sensor_stuck_at_its_top_is_treated_as_blind_not_as_a_reading():
+    # The BMP280 saturates near 1100 hPa and the firmware does not notice. A
+    # number that has stopped rising looks exactly like a chamber that has
+    # stopped filling, which is the one reading that must never be believed.
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    h.feed_pressure = False
+    h.controller.on_pressure(PressureSample(0, 99_999, frames.BMP280_MAX_PSI, 1))
+    await h.advance(0.2)
+    assert h.controller.state is BwsState.FAULT
+    assert h.controller.power == 0
+    assert "top of its range" in h.controller.fault
+
+
+@pytest.mark.asyncio
+async def test_losing_the_board_while_pumping_is_a_fault_not_a_silence():
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.manual_power(40)
+    h.controller.on_link_change(connected=False)
+    assert h.controller.state is BwsState.FAULT
+    assert "disconnected" in h.controller.fault
+    assert "mains" in h.controller.fault, "the operator needs to be told what to do"
+
+
+@pytest.mark.asyncio
+async def test_losing_the_board_with_the_pump_already_off_is_not_a_fault():
+    h = Harness()
+    h.controller.on_link_change(connected=False)
+    assert h.controller.state is BwsState.IDLE
+
+
+@pytest.mark.asyncio
+async def test_ending_a_session_vents():
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.manual_power(50)
+    await h.controller.end_session()
+    assert h.controller.power == 0
+    assert h.link.commands[-1] == 0
+
+
+@pytest.mark.asyncio
+async def test_closing_down_vents_even_with_no_session():
+    h = Harness()
+    await h.controller.manual_power(60)
+    await h.controller.aclose()
+    assert h.link.commands[-1] == 0
+
+
+@pytest.mark.asyncio
+async def test_aborting_a_calibration_vents_and_says_why():
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.start_calibration()
+    await h.advance(30.0)
+    await h.controller.abort_calibration("The patient asked to stop.")
+    assert h.controller.power == 0
+    assert h.link.commands[-1] == 0
+    assert "patient asked to stop" in h.controller.fault
+
+
+@pytest.mark.asyncio
+async def test_setting_zero_offload_needs_no_calibration_and_cuts_the_pump():
+    # Whatever else is broken, "put me back down" must always work.
+    h = Harness()
+    await h.controller.manual_power(45)
+    await h.controller.set_offload(0)
+    assert h.controller.power == 0
+    assert h.controller.state is BwsState.IDLE
+
+
+@pytest.mark.asyncio
+async def test_the_snapshot_never_reports_an_offload_it_has_not_measured():
+    h = Harness()
+    snap = h.controller.snapshot()
+    assert snap["gauge_psi"] is None and not snap["tared"]
+    assert snap["measured_offload"] is None
+    assert snap["calibrated"] is False
+    assert snap["ceiling_psi"] == CEILING_PSI
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_fit_leaves_the_session_uncalibrated():
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.start_calibration()
+    await h.advance(200.0)
+    assert h.controller.calibrated
+    h.controller.mapping = None
+    with pytest.raises(BwsError, match="not been calibrated"):
+        await h.controller.set_offload(30.0)

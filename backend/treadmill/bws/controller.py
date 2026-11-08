@@ -1,0 +1,539 @@
+"""Body-weight support: the pump, the pressure, and when to refuse.
+
+What this owns, and why each piece is here rather than in the browser:
+
+* **The tare.** The sensor reports *absolute* psi -- about 14.7 with the chamber
+  open. Nothing above this layer should ever see that number, because a gauge
+  pressure of zero and an absolute pressure of zero are a long way apart and
+  confusing the two is how a loop runs away.
+* **The true sample rate.** Readings arrive 20 times a second from a sensor that
+  updates 4 times a second, so four in five are the same number again. Every
+  consumer here is driven on a change in `device_ms`, never on packet arrival.
+* **The cut-outs.** There is no watchdog on the board, no pressure ceiling in
+  the firmware, and no valve anywhere. If this console stops commanding, the
+  pump holds its last power for ever. So every exit path -- fault, abort, end of
+  session, shutdown -- goes through `vent()`, and the faults below are the only
+  protection that exists.
+
+> The honest limit, stated here because it governs how this may be used: if the
+> console *crashes*, the pump keeps running. Nothing in software can fix that.
+> The fix is three lines of firmware (`link_deactivate` already fires after
+> 100 ms of host silence; it should call `Triac_RequestPower(0)`). Until it
+> ships, a person stays with the machine and the mains switch.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable
+from enum import Enum
+from typing import Any
+
+from treadmill.bws.calibration import CalibrationRun, CalPhase, Observation
+from treadmill.bws.hold import PressureHold
+from treadmill.bws.link import BwsLink, BwsUnavailable
+from treadmill.bws.mapping import OffloadMapping, fit_mapping
+from treadmill.logs import get_logger, log_event
+from treadmill.processor import PressureSample
+from treadmill.protocol import frames
+
+log = get_logger("bws")
+
+#: How often the loop runs. Faster than the sensor on purpose: the cut-outs
+#: should notice a stale sensor promptly, and that is a timing check, not a
+#: measurement.
+TICK_S = 0.1
+#: Gauge pressure the console refuses to go past, whatever it was asked for.
+#: The BMP280 reads to about 1.26 psi above ambient and then silently stops
+#: rising, so this sits well short of that and well above a 100 kg patient at
+#: 80% offload (~0.37 psi measured on the model).
+CEILING_PSI = 0.85
+#: Absolute reading this close to the sensor's top means the number has stopped
+#: meaning anything. The firmware does not detect this; we must.
+SATURATION_MARGIN_PSI = 0.05
+#: No new reading for this long with the pump running is a fault. Four sensor
+#: periods: long enough to ride out a dropped packet, short enough that a wedged
+#: I2C read does not leave the pump going for a second.
+STALE_S = 1.0
+#: How long a tare takes, and how quiet it has to be.
+TARE_WINDOW_S = 2.0
+TARE_MAX_SPREAD_PSI = 0.02
+
+
+class BwsState(str, Enum):
+    UNAVAILABLE = "unavailable"   # no pump on this machine
+    IDLE = "idle"                 # pump off, nothing asked of it
+    TARING = "taring"
+    CALIBRATING = "calibrating"
+    HOLDING = "holding"
+    MANUAL = "manual"             # a technician driving the triac directly
+    FAULT = "fault"               # refuses to run until re-armed
+
+
+class BwsError(RuntimeError):
+    """A command was refused. The message is meant for the operator."""
+
+
+class BwsController:
+    """One pump, one pressure sensor, one patient at a time."""
+
+    def __init__(
+        self,
+        link: BwsLink | None,
+        deck_reader: Callable[[], tuple[float, bool] | None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.link = link
+        #: Returns (kilograms on the deck, is it steady) or None if the load
+        #: cells are not calibrated. Injected so this is testable without a rig.
+        self.deck_reader = deck_reader or (lambda: None)
+        self._clock = clock
+
+        self.state = BwsState.UNAVAILABLE if link is None else BwsState.IDLE
+        self.fault = ""
+        self.prompt = ""
+        #: What was last commanded. Not a measurement -- nothing reports back.
+        self.power = 0
+        self.ambient_psi: float | None = None
+        self.gauge_psi: float | None = None
+        self.absolute_psi: float | None = None
+        self.target_offload: float | None = None
+        self.mapping: OffloadMapping | None = None
+        self.run: CalibrationRun | None = None
+        self.hold: PressureHold | None = None
+        #: Every (t, gauge, power, deck_kg) this session, for the record.
+        self.trace: list[tuple[float, float, int, float | None]] = []
+        self.saturated = False
+
+        self._last_device_ms: int | None = None
+        self._fresh_at: float | None = None
+        self._tare_samples: list[float] = []
+        self._tare_until = 0.0
+        self._pressure_seen = False
+        self._lock = asyncio.Lock()
+        self._task: asyncio.Task[None] | None = None
+
+    # ---- state ------------------------------------------------------------
+
+    @property
+    def available(self) -> bool:
+        return self.link is not None
+
+    @property
+    def tared(self) -> bool:
+        return self.ambient_psi is not None
+
+    @property
+    def calibrated(self) -> bool:
+        return self.mapping is not None and self.mapping.quality.ok
+
+    def snapshot(self) -> dict[str, Any]:
+        reading = self.deck_reader()
+        offload_now: float | None = None
+        if self.run is not None and self.run.baseline_kg and reading is not None:
+            offload_now = round(100.0 * (1.0 - reading[0] / self.run.baseline_kg), 1)
+        return {
+            "available": self.available,
+            "state": self.state.value,
+            "fault": self.fault,
+            "prompt": self.prompt,
+            # Commanded, not measured. The board never reports its triac back.
+            "power_percent": self.power,
+            "gauge_psi": None if self.gauge_psi is None else round(self.gauge_psi, 4),
+            "absolute_psi": None if self.absolute_psi is None else round(self.absolute_psi, 3),
+            "ambient_psi": None if self.ambient_psi is None else round(self.ambient_psi, 3),
+            "pressure_fresh": self._pressure_fresh(),
+            "saturated": self.saturated,
+            "tared": self.tared,
+            "calibrated": self.calibrated,
+            "ceiling_psi": CEILING_PSI,
+            "target_offload": self.target_offload,
+            "settled": bool(self.hold and self.hold.settled),
+            "deck_kg": None if reading is None else round(reading[0], 1),
+            "deck_stable": None if reading is None else reading[1],
+            "measured_offload": offload_now,
+            "calibration": self.run.progress() if self.run is not None else None,
+            "mapping": self.mapping.as_dict() if self.mapping is not None else None,
+        }
+
+    # ---- pressure in ------------------------------------------------------
+
+    def on_pressure(self, sample: PressureSample) -> None:
+        """Called for every pressure packet. Most are repeats of the last one."""
+        if sample.device_ms == self._last_device_ms:
+            return      # the same measurement again; the sensor has not moved on
+        self._last_device_ms = sample.device_ms
+        self._fresh_at = self._clock()
+        self._pressure_seen = True
+        self.absolute_psi = sample.psi
+        self.saturated = sample.psi >= frames.BMP280_MAX_PSI - SATURATION_MARGIN_PSI
+        if self.ambient_psi is not None:
+            self.gauge_psi = sample.psi - self.ambient_psi
+        if self.state is BwsState.TARING:
+            self._tare_samples.append(sample.psi)
+
+    def _pressure_fresh(self) -> bool:
+        return (self._fresh_at is not None
+                and (self._clock() - self._fresh_at) <= STALE_S)
+
+    def on_link_change(self, connected: bool) -> None:
+        """The board came or went. A pump commanded into the dark is a fault."""
+        if connected or not self.available:
+            return
+        self._last_device_ms = None
+        self._fresh_at = None
+        self.gauge_psi = None
+        self.absolute_psi = None
+        if self.power > 0 or self.state in (BwsState.CALIBRATING, BwsState.HOLDING,
+                                            BwsState.MANUAL):
+            self._enter_fault("The board disconnected while the pump was running. "
+                              "Check the mains switch on the pump before carrying on.")
+        self.power = 0
+
+    # ---- the loop ---------------------------------------------------------
+
+    def start(self) -> None:
+        if self.available and self._task is None:
+            self._task = asyncio.create_task(self._loop(), name="bws")
+
+    async def aclose(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            self._task = None
+        # Last thing this object ever does: let the air out.
+        if self.available:
+            try:
+                await self._command(0)
+            except BwsUnavailable:
+                pass
+
+    async def _loop(self) -> None:
+        while True:
+            await asyncio.sleep(TICK_S)
+            try:
+                async with self._lock:
+                    await self._tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:                    # never let the loop die
+                log_event(log, logging.ERROR, "bws.tick_failed",
+                          f"The offload loop raised: {error}")
+                try:
+                    await self._command(0)
+                except Exception:
+                    pass
+                self._enter_fault(f"The offload loop stopped: {error}")
+
+    async def _tick(self) -> None:
+        now = self._clock()
+        reading = self.deck_reader()
+        if self.gauge_psi is not None:
+            self.trace.append((now, self.gauge_psi, self.power,
+                               None if reading is None else reading[0]))
+            del self.trace[:-20_000]
+
+        if self.state in (BwsState.UNAVAILABLE, BwsState.FAULT):
+            return
+        if await self._cut_out_if_needed():
+            return
+        if self.state is BwsState.IDLE:
+            return
+
+        if self.state is BwsState.TARING:
+            self._tick_tare(now)
+        elif self.state is BwsState.CALIBRATING:
+            await self._tick_calibration(now, reading)
+        elif self.state is BwsState.HOLDING:
+            await self._tick_hold(now)
+
+    async def _cut_out_if_needed(self) -> bool:
+        """The four things that stop the pump. Checked before anything drives it."""
+        if self.saturated:
+            await self._fail("The pressure sensor has reached the top of its range, "
+                             "so its reading can no longer be trusted. The pump is off.")
+            return True
+        if self.gauge_psi is not None and self.gauge_psi > CEILING_PSI:
+            await self._fail(
+                f"Chamber pressure reached {self.gauge_psi:.2f} psi, past the "
+                f"{CEILING_PSI:.2f} psi limit this console allows. The pump is off.")
+            return True
+        if self.power > 0 and not self._pressure_fresh():
+            await self._fail("The pressure readings stopped arriving while the pump "
+                             "was running, so the pump was switched off.")
+            return True
+        if self.state is BwsState.MANUAL:
+            return False     # a technician is driving; no automatic behaviour
+        return False
+
+    # ---- taring -----------------------------------------------------------
+
+    async def tare(self) -> dict[str, Any]:
+        """Records ambient pressure with the pump off. Everything else is gauge."""
+        async with self._lock:
+            self._require_available()
+            if self.state in (BwsState.CALIBRATING, BwsState.HOLDING):
+                raise BwsError("Stop what the pump is doing before taring.")
+            await self._command(0)
+            self.ambient_psi = None
+            self.gauge_psi = None
+            self._tare_samples = []
+            self._tare_until = self._clock() + TARE_WINDOW_S
+            self.state = BwsState.TARING
+            self.fault = ""
+            self.prompt = "Measuring the air pressure in the room. Do not touch the shorts."
+            return self.snapshot()
+
+    def _tick_tare(self, now: float) -> None:
+        if now < self._tare_until:
+            return
+        samples = self._tare_samples
+        if len(samples) < 4:
+            self.state = BwsState.IDLE
+            self.prompt = ""
+            self.fault = ("No pressure readings arrived, so the console cannot tell "
+                          "what ambient pressure is. Check the board is connected.")
+            return
+        spread = max(samples) - min(samples)
+        if spread > TARE_MAX_SPREAD_PSI:
+            self.state = BwsState.IDLE
+            self.prompt = ""
+            self.fault = (f"The pressure wandered by {spread:.3f} psi while taring. "
+                          "Make sure the chamber is open and nobody is leaning on it, "
+                          "then tare again.")
+            return
+        self.ambient_psi = sum(samples) / len(samples)
+        self.gauge_psi = 0.0
+        self.state = BwsState.IDLE
+        self.prompt = ""
+        log_event(log, logging.INFO, "bws.tared",
+                  f"Ambient pressure is {self.ambient_psi:.3f} psi absolute",
+                  ambient_psi=round(self.ambient_psi, 4))
+
+    # ---- calibration ------------------------------------------------------
+
+    async def start_calibration(self, points: tuple[float, ...] | None = None) -> dict[str, Any]:
+        async with self._lock:
+            self._require_available()
+            if self.state is BwsState.FAULT:
+                raise BwsError(f"Clear the fault first: {self.fault}")
+            if not self.tared:
+                raise BwsError("Tare the pressure sensor before calibrating.")
+            if self.deck_reader() is None:
+                raise BwsError("The load cells are not calibrated, so the console "
+                               "cannot measure how much weight is being taken off. "
+                               "Calibrate the scale first.")
+            await self._command(0)
+            self.hold = None
+            self.target_offload = None
+            self.mapping = None
+            self.run = CalibrationRun(targets=points) if points else CalibrationRun()
+            self.state = BwsState.CALIBRATING
+            self.fault = ""
+            return self.snapshot()
+
+    async def _tick_calibration(self, now: float, reading: tuple[float, bool] | None) -> None:
+        run = self.run
+        assert run is not None
+        if reading is None:
+            await self._abort_run("The weight readings stopped, so calibration "
+                                  "cannot continue.")
+            return
+        action = run.step(Observation(
+            now_s=now,
+            gauge_psi=self.gauge_psi or 0.0,
+            deck_kg=reading[0],
+            deck_stable=reading[1],
+            pressure_fresh=self._pressure_fresh(),
+        ))
+        if action.prompt:
+            self.prompt = action.prompt
+        # None means leave it alone. Only an explicit number is a command.
+        if action.power_percent is not None and action.power_percent != self.power:
+            await self._command(action.power_percent)
+        if not action.finished:
+            return
+
+        await self._command(0)
+        self.state = BwsState.IDLE
+        self.prompt = ""
+        if run.phase is not CalPhase.DONE:
+            self.fault = run.error or "Calibration did not finish."
+            return
+
+        mapping = fit_mapping(run.points, run.baseline_kg, run.ambient_psi)
+        if not mapping.quality.ok:
+            # Kept off `self.mapping`, so nothing downstream can hold an offload
+            # from a line the readings do not support.
+            self.fault = mapping.quality.problem
+            log_event(log, logging.WARNING, "bws.calibration_rejected",
+                      f"Calibration rejected: {mapping.quality.problem}")
+            return
+        self.mapping = mapping
+        log_event(log, logging.INFO, "bws.calibrated",
+                  f"Offload calibrated over {len(mapping.points)} points to "
+                  f"{mapping.max_offload_percent:.0f}% in {run.progress()['elapsed_s']}s",
+                  points=len(mapping.points), r_squared=mapping.quality.r_squared,
+                  timings=run.timings)
+
+    async def abort_calibration(self, why: str = "Stopped by the operator.") -> dict[str, Any]:
+        async with self._lock:
+            await self._abort_run(why)
+            return self.snapshot()
+
+    async def _abort_run(self, why: str) -> None:
+        if self.run is not None:
+            self.run.abort(why)
+        await self._command(0)
+        self.state = BwsState.IDLE if self.state is not BwsState.FAULT else BwsState.FAULT
+        self.prompt = ""
+        self.fault = why
+
+    # ---- holding an offload -----------------------------------------------
+
+    async def set_offload(self, percent: float) -> dict[str, Any]:
+        async with self._lock:
+            self._require_available()
+            if self.state is BwsState.FAULT:
+                raise BwsError(f"Clear the fault first: {self.fault}")
+            if self.state is BwsState.CALIBRATING:
+                raise BwsError("Calibration is still running.")
+            if percent < 0:
+                raise BwsError("Offload cannot be negative.")
+            if percent == 0:
+                await self._command(0)
+                self.hold = None
+                self.target_offload = 0.0
+                self.state = BwsState.IDLE
+                return self.snapshot()
+            if self.mapping is None:
+                raise BwsError("This session has not been calibrated, so the console "
+                               "does not know what pressure holds a given offload.")
+            # Raises above the measured range rather than extrapolating. Fitting
+            # to 40% and asking for 80% overshoots by up to 7.6% of body weight
+            # on the published data -- weight back on a leg that cannot take it.
+            try:
+                target_psi = self.mapping.pressure_for(percent)
+            except ValueError as error:
+                raise BwsError(str(error)) from error
+            self.target_offload = float(percent)
+            hint = self.mapping.power_hint_for(percent)
+            if self.hold is None:
+                self.hold = PressureHold(target_psi=target_psi, power=hint)
+                await self._command(hint)
+            else:
+                self.hold.retarget(target_psi)
+            self.state = BwsState.HOLDING
+            self.fault = ""
+            self.prompt = ""
+            return self.snapshot()
+
+    async def _tick_hold(self, now: float) -> None:
+        hold = self.hold
+        if hold is None or self.gauge_psi is None:
+            return
+        if not self._pressure_fresh():
+            return         # the cut-out above handles a running pump going blind
+        power = hold.update(self.gauge_psi, now)
+        if power is not None and power != self.power:
+            await self._command(power)
+        self.prompt = ("The chamber is above the pressure this offload needs and the "
+                       "pump is already off. It is leaking down; this takes a moment."
+                       if hold.stuck_high else "")
+
+    # ---- off --------------------------------------------------------------
+
+    async def vent(self) -> dict[str, Any]:
+        """Pump off. The only way down is the leak, so this is not instant."""
+        async with self._lock:
+            if not self.available:
+                return self.snapshot()
+            await self._command(0)
+            if self.run is not None and self.run.phase is CalPhase.HOLD:
+                self.run.abort("Vented.")
+            self.hold = None
+            self.target_offload = 0.0
+            if self.state is not BwsState.FAULT:
+                self.state = BwsState.IDLE
+            self.prompt = ""
+            return self.snapshot()
+
+    async def manual_power(self, percent: int) -> dict[str, Any]:
+        """Technician bring-up: drive the triac directly, cut-outs still live."""
+        async with self._lock:
+            self._require_available()
+            if self.state in (BwsState.CALIBRATING, BwsState.HOLDING):
+                raise BwsError("Stop the automatic control before driving the pump "
+                               "by hand.")
+            if self.state is BwsState.FAULT and percent > 0:
+                raise BwsError(f"Clear the fault first: {self.fault}")
+            await self._command(int(percent))
+            self.hold = None
+            self.target_offload = None
+            self.state = BwsState.MANUAL if percent > 0 else BwsState.IDLE
+            return self.snapshot()
+
+    async def rearm(self) -> dict[str, Any]:
+        """Clears a fault, with the pump off. Deliberately a separate action."""
+        async with self._lock:
+            if not self.available:
+                return self.snapshot()
+            await self._command(0)
+            self.fault = ""
+            self.prompt = ""
+            self.saturated = False
+            self.hold = None
+            self.target_offload = None
+            self.state = BwsState.IDLE
+            return self.snapshot()
+
+    async def begin_session(self) -> None:
+        async with self._lock:
+            self.trace = []
+            self.mapping = None
+            self.run = None
+            self.hold = None
+            self.target_offload = None
+
+    async def end_session(self) -> None:
+        """Called after the belt has stopped. Never before -- it is carrying them."""
+        async with self._lock:
+            if self.available:
+                await self._command(0)
+            self.hold = None
+            self.target_offload = None
+            if self.state is not BwsState.FAULT:
+                self.state = BwsState.IDLE
+
+    # ---- plumbing ---------------------------------------------------------
+
+    async def _command(self, percent: int) -> None:
+        percent = max(0, min(100, int(percent)))
+        if self.link is None:
+            raise BwsError("This machine has no pump fitted.")
+        await self.link.set_power(percent)
+        self.power = percent
+
+    async def _fail(self, why: str) -> None:
+        try:
+            await self._command(0)
+        except BwsUnavailable:
+            pass
+        self._enter_fault(why)
+
+    def _enter_fault(self, why: str) -> None:
+        if self.state is BwsState.FAULT:
+            return
+        self.state = BwsState.FAULT
+        self.fault = why
+        self.prompt = ""
+        self.hold = None
+        self.target_offload = None
+        if self.run is not None and self.run.phase not in (CalPhase.DONE, CalPhase.FAILED):
+            self.run.abort(why)
+        log_event(log, logging.ERROR, "bws.fault", why)
+
+    def _require_available(self) -> None:
+        if not self.available:
+            raise BwsError("This machine has no air pump fitted.")

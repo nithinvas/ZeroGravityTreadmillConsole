@@ -22,6 +22,8 @@ from treadmill.belt.controller import TreadmillError
 from treadmill.belt.ftms import SESSION_START_SPEED_KPH
 from treadmill.calibration import solver
 from treadmill.calibration.profile import CalibrationProfile, Method
+from treadmill.bws.controller import BwsError
+from treadmill.bws.link import BwsUnavailable
 from treadmill.height.controller import HeightError
 from treadmill.logs import COMPONENTS, LIVE_BUFFER, get_logger, log_event, set_component_level
 from treadmill.people.store import ROLES, PeopleError
@@ -104,6 +106,29 @@ class SpeedRequest(BaseModel):
 class InclineRequest(BaseModel):
     percent: float | None = Field(default=None, ge=-30, le=30)
     steps: int | None = Field(default=None, ge=-100, le=100)
+
+
+class OffloadRequest(BaseModel):
+    """How much of the patient's weight to take off, as a percentage."""
+
+    percent: float = Field(ge=0, le=100)
+
+
+class PumpPowerRequest(BaseModel):
+    """Technician bring-up only: a triac percentage, straight through.
+
+    Not a power and not an offload -- the firmware turns this into a phase delay
+    (`9000 - 70*pct` microseconds), so it is non-linear in both. It exists to
+    characterise a rig, not to run a session.
+    """
+
+    percent: int = Field(ge=0, le=100)
+
+
+class CalibrateRequest(BaseModel):
+    #: Where to stop and record on the way up. Three is the design; more is
+    #: slower but tighter, and tomorrow's rig run is what decides.
+    points: list[float] | None = Field(default=None, min_length=3, max_length=11)
 
 
 class HeightRequest(BaseModel):
@@ -429,6 +454,58 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
             "uptime_s": round(console.health.rate.elapsed_s, 0),
         }
 
+    # ---- body-weight support ---------------------------------------------
+    #
+    # Everything that can move the pump is a POST, so nothing actuates on a
+    # page load or a refresh.
+
+    @app.get("/api/bws")
+    async def bws() -> dict[str, Any]:
+        return console.bws.snapshot()
+
+    @app.post("/api/bws/tare")
+    async def bws_tare() -> dict[str, Any]:
+        return await _bws(console.bws.tare())
+
+    @app.post("/api/bws/calibrate")
+    async def bws_calibrate(body: CalibrateRequest | None = None) -> dict[str, Any]:
+        points = tuple(sorted(body.points)) if body and body.points else None
+        return await _bws(console.bws.start_calibration(points))
+
+    @app.post("/api/bws/calibrate/abort")
+    async def bws_calibrate_abort() -> dict[str, Any]:
+        return await _bws(console.bws.abort_calibration())
+
+    @app.post("/api/bws/offload")
+    async def bws_offload(body: OffloadRequest) -> dict[str, Any]:
+        return await _bws(console.bws.set_offload(body.percent))
+
+    @app.post("/api/bws/vent")
+    async def bws_vent() -> dict[str, Any]:
+        """Pump off, now. Never refuses -- it is the way out of everything."""
+        return await _bws(console.bws.vent())
+
+    @app.post("/api/bws/rearm")
+    async def bws_rearm() -> dict[str, Any]:
+        return await _bws(console.bws.rearm())
+
+    @app.post("/api/bws/power")
+    async def bws_power(body: PumpPowerRequest) -> dict[str, Any]:
+        return await _bws(console.bws.manual_power(body.percent))
+
+    @app.get("/api/bws/trace")
+    async def bws_trace() -> dict[str, Any]:
+        """The pressure, power and deck weight this session, for review.
+
+        Exists so a live run can be looked at afterwards and the procedure
+        tightened -- which is the whole point of the first rig session.
+        """
+        return {
+            "columns": ["t_s", "gauge_psi", "power_percent", "deck_kg"],
+            "rows": [[round(t, 2), round(p, 4), w, None if k is None else round(k, 1)]
+                     for t, p, w, k in console.bws.trace],
+        }
+
     # ---- belt height -----------------------------------------------------
 
     @app.get("/api/height")
@@ -622,6 +699,19 @@ async def _belt(command: Awaitable[dict[str, Any]]) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (ConnectionError, OSError) as error:
         raise HTTPException(status_code=502, detail=f"The treadmill link failed: {error}") from error
+
+
+async def _bws(command: Awaitable[dict[str, Any]]) -> dict[str, Any]:
+    """One pump command, with a refusal the operator can act on."""
+    try:
+        return await command
+    except BwsError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except BwsUnavailable as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    except (ConnectionError, OSError) as error:
+        raise HTTPException(status_code=502,
+                            detail=f"The pump link failed: {error}") from error
 
 
 async def _height(command: Awaitable[dict[str, Any]]) -> dict[str, Any]:

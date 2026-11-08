@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import App from "./App";
-import { CAPABILITIES, HEIGHT_READY, NO_TREADMILL } from "./testFixtures";
+import { BWS_ABSENT, CAPABILITIES, HEIGHT_READY, NO_TREADMILL } from "./testFixtures";
 import type { Snapshot } from "./types";
 
 class FakeSocket {
@@ -41,6 +41,7 @@ const snapshot: Snapshot = {
   simulator: null,
   treadmill: NO_TREADMILL,
   height: HEIGHT_READY,
+  bws: BWS_ABSENT,
   capabilities: CAPABILITIES,
   session: null,
 };

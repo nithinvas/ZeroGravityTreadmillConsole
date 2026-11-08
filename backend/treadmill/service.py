@@ -24,6 +24,7 @@ from treadmill.calibration.store import CalibrationStore
 from treadmill.calibration.weighing import Capture, Weighing
 from treadmill.chart import ChartFeed
 from treadmill.device.base import LinkState, PacketSource, StateChange, Transfer
+from treadmill.bws.controller import BwsController
 from treadmill.height.controller import HeightController
 from treadmill.logs import get_logger, log_event
 from treadmill.people.store import PeopleStore
@@ -42,12 +43,11 @@ QUEUE_SIZE = 8192
 HEALTH_LOG_INTERVAL_S = 10.0
 NO_DATA_AFTER_S = 1.5
 
-#: Whether a machine has the air pump, pressure sensor and balloon fitted. False
-#: everywhere today: that hardware is still a prototype, the console has never
-#: driven it, and the offload a patient gets is whatever the therapist set by
-#: hand. One line to change when it exists, and one place for the screens to ask,
-#: rather than each of them deciding for itself what is real.
-BWS_FITTED = False
+#: A session may not run without a successful offload calibration -- but only on
+#: a machine that actually has the pump. Tying the rule to the hardware is what
+#: keeps it from stopping every console in the field that has no pump fitted.
+#: Off while the rig is being brought up; one line when it is trusted.
+REQUIRE_CALIBRATION = False
 
 
 @dataclass
@@ -66,6 +66,7 @@ class Console:
         config: ConsoleConfig,
         treadmill: TreadmillController | None = None,
         height: HeightController | None = None,
+        bws: BwsController | None = None,
     ) -> None:
         self.source = source
         self.config = config
@@ -76,9 +77,14 @@ class Console:
         # Belt height: refuses to move while a session records, so the deck can
         # never rise under a patient who is already walking on it.
         self.height = height if height is not None else HeightController(None)
+        # The air pump and its pressure sensor. No link means no pump: the
+        # console still runs sessions, and offload stays a number set by hand.
+        self.bws = bws if bws is not None else BwsController(None)
+        self.bws.deck_reader = self._deck_reading
         self.health = StreamHealth(config.nominal_rate_hz)
         self.processor = StreamProcessor(self.health, config.nominal_rate_hz,
-                                         protocol=config.protocol)
+                                         protocol=config.protocol,
+                                         on_pressure=self.bws.on_pressure)
         # Watches for a corner that has stopped responding. Runs whenever the
         # deck is being walked on, session or not, because a cell can fail
         # between sessions and the next one would record understated weights.
@@ -117,6 +123,7 @@ class Console:
             asyncio.create_task(self._consume(), name="consume"),
             asyncio.create_task(self._health_log(), name="health-log"),
         ]
+        self.bws.start()
         self._thread = threading.Thread(target=self._run_source, name="usb-reader", daemon=True)
         self._thread.start()
         defaults = self.calibration_store.load_defaults()
@@ -150,6 +157,10 @@ class Console:
             self._closing_session = True
             await self.treadmill.end_session()
         self.height.session_active = False
+        # Last thing before the link goes: let the air out. Nothing on the board
+        # will do it for us, so a console that exits with the pump running
+        # leaves it running.
+        await self.bws.aclose()
         self.sessions.shutdown()
         await self.treadmill.disconnect()
         log_event(log, logging.INFO, "stream.stopped", "TreadMill stopped")
@@ -186,6 +197,9 @@ class Console:
     def _on_state(self, change: StateChange) -> None:
         if self.link_state == LinkState.STREAMING and change.state == LinkState.DISCONNECTED:
             self.health.counters.reconnects += 1
+        # The pump has no watchdog, so a board that goes away while it is
+        # running is a fault to be shown, not a silence to be waited out.
+        self.bws.on_link_change(change.state == LinkState.STREAMING)
         self.link_state = change.state
         self.link_detail = change.detail
         self._link_since = time.monotonic()
@@ -284,6 +298,9 @@ class Console:
         session.treadmill = self.treadmill.snapshot()
         session.height_mm = self.height.target_mm
         self.height.session_active = True
+        # A mapping belongs to one patient in one set of shorts. Nothing from
+        # the last session may be carried into this one.
+        await self.bws.begin_session()
         if self.treadmill.can_control:
             try:
                 await self.treadmill.begin_session()
@@ -304,10 +321,29 @@ class Console:
         self._closing_session = True
         try:
             await self.treadmill.end_session()
+            # Only now. The chamber is what is carrying the patient, so venting
+            # before the belt has stopped would set them down while walking.
+            await self.bws.end_session()
         finally:
             self._closing_session = False
             self.height.session_active = False
         return self.sessions.stop(notes)
+
+    # ---- the deck, as the offload loop sees it ---------------------------
+
+    def _deck_reading(self) -> tuple[float, bool] | None:
+        """Kilograms on the deck and whether they are holding still.
+
+        None when the scale is not calibrated, which is a refusal rather than a
+        guess: without it there is no way to tell how much weight came off, and
+        offload is a percentage of something unknown.
+        """
+        if self.profile is None:
+            return None
+        weight = self.weighing.weight(self.profile)
+        if weight is None:
+            return None
+        return float(weight["average_kg"]), bool(weight["stable"])
 
     # ---- treadmill --------------------------------------------------------
 
@@ -321,7 +357,7 @@ class Console:
         """
         return {
             "belt_height": self.height.available,
-            "body_weight_support": BWS_FITTED,
+            "body_weight_support": self.bws.available,
             "treadmill": self.treadmill.available,
         }
 
@@ -489,6 +525,7 @@ class Console:
             "simulator": getattr(self.source, "mode", None),
             "treadmill": self.treadmill.snapshot(),
             "height": self.height.snapshot(),
+            "bws": self.bws.snapshot(),
             "session": self.sessions.active.live() if self.sessions.active is not None else None,
         }
 
