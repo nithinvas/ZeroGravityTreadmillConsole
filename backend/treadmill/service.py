@@ -81,6 +81,9 @@ class Console:
         # console still runs sessions, and offload stays a number set by hand.
         self.bws = bws if bws is not None else BwsController(None)
         self.bws.deck_reader = self._deck_reading
+        if self.bws.available and self.bws.log_dir is None:
+            self.bws.log_dir = config.data_dir / "bws"
+
         self.health = StreamHealth(config.nominal_rate_hz)
         self.processor = StreamProcessor(self.health, config.nominal_rate_hz,
                                          protocol=config.protocol,

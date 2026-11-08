@@ -563,3 +563,57 @@ async def test_a_rejected_fit_leaves_the_session_uncalibrated():
     h.controller.mapping = None
     with pytest.raises(BwsError, match="not been calibrated"):
         await h.controller.set_offload(30.0)
+
+
+# ---- keeping the run ----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_finished_run_is_written_to_disk_with_its_trace(tmp_path):
+    # The runs worth studying on a rig being brought up are often the ones that
+    # fail, and a failing rig is a rig that gets restarted.
+    import json
+    h = Harness()
+    h.controller.log_dir = tmp_path / "bws"
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.start_calibration()
+    await h.advance(200.0)
+    assert h.controller.calibrated, h.controller.fault
+
+    files = list((tmp_path / "bws").glob("*.json"))
+    assert len(files) == 1
+    saved = json.loads(files[0].read_text())
+    assert saved["phase"] == "done"
+    assert len(saved["points"]) == 4
+    assert saved["mapping"]["quality"]["ok"]
+    assert set(saved["timings"]) >= {"tare", "seat", "relax", "baseline", "hold"}
+    assert len(saved["trace"]["rows"]) > 100
+    assert saved["trace"]["columns"] == ["t_s", "gauge_psi", "power_percent", "deck_kg"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_is_kept_too(tmp_path):
+    h = Harness()
+    h.controller.log_dir = tmp_path / "bws"
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.start_calibration()
+    await h.advance(5.0)
+    h.stable = False              # the patient will not settle
+    await h.advance(400.0)
+    saved = [p.name for p in (tmp_path / "bws").glob("*.json")]
+    assert saved and "done" not in saved[0]
+
+
+@pytest.mark.asyncio
+async def test_a_disk_that_will_not_take_the_run_does_not_stop_the_pump_loop(tmp_path):
+    bad = tmp_path / "not-a-directory"
+    bad.write_text("in the way")
+    h = Harness()
+    h.controller.log_dir = bad / "bws"
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.start_calibration()
+    await h.advance(200.0)
+    assert h.controller.calibrated, "a logging failure must not fail the run"

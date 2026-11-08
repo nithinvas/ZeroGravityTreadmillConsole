@@ -89,6 +89,15 @@ Things to try, in the order they are likely to pay off:
 
 Decide these from the measured timings, not from this list.
 
+## Where the data ends up
+
+Every run, finished or failed, is written to `<data-dir>/bws/` as a JSON file
+named for when it ended and how: the recorded points, the fitted line, the time
+in each phase, and the whole pressure/power/deck-weight trace behind it. Send me
+those files after the session and I can tell you where the time went.
+
+The live trace is also at `GET /api/bws/trace` while the console is up.
+
 ## One thing not to be alarmed by
 
 The simulated board shows "the board dropped N samples in M gaps" when the web

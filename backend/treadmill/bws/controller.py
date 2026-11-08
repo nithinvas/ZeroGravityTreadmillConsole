@@ -25,10 +25,13 @@ What this owns, and why each piece is here rather than in the browser:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from treadmill.bws.calibration import CalibrationRun, CalPhase, Observation
@@ -84,8 +87,13 @@ class BwsController:
         link: BwsLink | None,
         deck_reader: Callable[[], tuple[float, bool] | None] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        log_dir: Path | None = None,
     ) -> None:
         self.link = link
+        #: Every run, successful or not, is written here as it finishes. A rig
+        #: being brought up produces its most useful data on the runs that fail,
+        #: and in-memory state does not survive the restart that often follows.
+        self.log_dir = log_dir
         #: Returns (kilograms on the deck, is it steady) or None if the load
         #: cells are not calibrated. Injected so this is testable without a rig.
         self.deck_reader = deck_reader or (lambda: None)
@@ -360,9 +368,17 @@ class BwsController:
         self.prompt = ""
         if run.phase is not CalPhase.DONE:
             self.fault = run.error or "Calibration did not finish."
+            self._write_run(run, None)
             return
 
-        mapping = fit_mapping(run.points, run.baseline_kg, run.ambient_psi)
+        mapping = None
+        try:
+            mapping = fit_mapping(run.points, run.baseline_kg, run.ambient_psi)
+        except ValueError as error:
+            self.fault = f"The readings could not be turned into a line: {error}"
+        self._write_run(run, mapping)
+        if mapping is None:
+            return
         if not mapping.quality.ok:
             # Kept off `self.mapping`, so nothing downstream can hold an offload
             # from a line the readings do not support.
@@ -533,6 +549,40 @@ class BwsController:
         if self.run is not None and self.run.phase not in (CalPhase.DONE, CalPhase.FAILED):
             self.run.abort(why)
         log_event(log, logging.ERROR, "bws.fault", why)
+
+    def _write_run(self, run: CalibrationRun, mapping: OffloadMapping | None) -> None:
+        """Saves one run -- what happened, when, and the trace behind it."""
+        if self.log_dir is None:
+            return
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        path = self.log_dir / f"{stamp}-{run.phase}.json"
+        body = {
+            "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "phase": str(run.phase),
+            "error": run.error,
+            "ambient_psi": run.ambient_psi,
+            "baseline_kg": run.baseline_kg,
+            "targets": list(run.targets),
+            "timings": run.timings,
+            "points": [p.as_dict() for p in run.points],
+            "mapping": mapping.as_dict() if mapping is not None else None,
+            # The whole pressure/power/weight trace, which is what makes a run
+            # reviewable afterwards and the procedure tunable.
+            "trace": {
+                "columns": ["t_s", "gauge_psi", "power_percent", "deck_kg"],
+                "rows": [[round(t, 2), round(g, 4), w, None if k is None else round(k, 1)]
+                         for t, g, w, k in self.trace],
+            },
+        }
+        try:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(body, indent=1), encoding="utf-8")
+            log_event(log, logging.INFO, "bws.run_saved",
+                      f"Calibration run saved to {path}", path=str(path))
+        except OSError as error:
+            # Never let a disk problem take the pump loop down with it.
+            log_event(log, logging.WARNING, "bws.run_not_saved",
+                      f"Could not save the calibration run: {error}")
 
     def _require_available(self) -> None:
         if not self.available:
