@@ -71,6 +71,21 @@ RELAX_TIMEOUT_S = 90.0
 #: something is wrong that more waiting will not fix.
 BASELINE_TIMEOUT_S = 45.0
 
+#: How much the deck's own average may wander and still count as a weight.
+#:
+#: Not the same question as `Weighing.stable`, which asks whether the
+#: instantaneous readings are quiet. Measured on the rig, this deck's spread
+#: sits at 0.75-0.76 kg sample after sample with a person standing as still as
+#: they can -- a noise floor, not sway, and above `Weighing`'s 0.5 kg bar. So
+#: that flag is never true here and a baseline judged on it never arrives,
+#: however still the patient stands.
+#:
+#: `deck_kg` is already a two-second mean, and its mean was steady to a few
+#: hundred grams across those same runs. So ask the question the measurement
+#: can answer: has the average held still, rather than is the signal quiet.
+#: The same correction the hold loop needed, for the same reason.
+BASELINE_MAX_DRIFT_KG = 1.0
+
 
 class CalPhase(StrEnum):
     TARE = "tare"
@@ -126,6 +141,8 @@ class CalibrationRun:
     _started_s: float | None = None
     _phase_started_s: float = 0.0
     _inside_since_s: float | None = None
+    #: Recent (time, deck_kg) pairs, for judging the baseline on its own mean.
+    _weights: list[tuple[float, float]] = field(default_factory=list)
     _next_step_s: float = 0.0
     _ambient_total: float = 0.0
     _ambient_n: int = 0
@@ -183,6 +200,9 @@ class CalibrationRun:
         self.phase = phase
         self._phase_started_s = now
         self._inside_since_s = None
+        # Weights from the phase just finished say nothing about this one, and
+        # between a hold point and the next the deck moves on purpose.
+        self._weights.clear()
         self.prompt = prompt
 
     def step(self, obs: Observation) -> Action:
@@ -258,17 +278,19 @@ class CalibrationRun:
                     "The weight on the deck would not hold still long enough to "
                     "measure. Have the patient stand square with both feet on the "
                     "deck and their hands off the rails, then start again.")
-            if not obs.deck_stable:
+            if not self._deck_held_still(now, obs.deck_kg):
                 self._inside_since_s = None
                 return Action(prompt="Please stand still — measuring your full weight.")
             if self._inside_since_s is None:
                 self._inside_since_s = now
             if now - self._inside_since_s < HOLD_S:
                 return Action()
-            self.baseline_kg = obs.deck_kg
+            # The mean of the window, not the last sample: the window is what
+            # was judged steady, so it is what should be recorded.
+            self.baseline_kg = self._held_mean() or obs.deck_kg
             self.points.append(OffloadPoint(
                 offload_percent=0.0, gauge_psi=0.0, power_percent=0,
-                deck_kg=obs.deck_kg, at_s=round(self._elapsed(now), 1)))
+                deck_kg=self.baseline_kg, at_s=round(self._elapsed(now), 1)))
             self._enter(CalPhase.HOLD, now, self._hold_prompt())
             return Action()
 
@@ -291,6 +313,32 @@ class CalibrationRun:
         self._next_step_s = now + STEP_INTERVAL_S
         self.power = min(100, self.power + POWER_STEP)
         return Action(power_percent=self.power)
+
+    def _deck_held_still(self, now: float, deck_kg: float) -> bool:
+        """Has the deck's own average stopped moving?
+
+        Asked instead of `Weighing.stable`, which reports whether the raw
+        readings are quiet. On the rig that spread sits at 0.75-0.76 kg with a
+        person standing as still as they can -- a noise floor above Weighing's
+        0.5 kg bar -- so the flag is never true and anything waiting on it waits
+        for ever, telling the patient to stand stiller than the hardware can
+        measure.
+
+        `deck_kg` is already a two-second mean. Its own wander over the last
+        couple of seconds answers the question the measurement can actually
+        answer, and it still catches a patient who genuinely shifts: moving
+        about moves the mean by far more than a kilogram.
+        """
+        self._weights = [(t, kg) for t, kg in self._weights if now - t <= HOLD_S]
+        self._weights.append((now, deck_kg))
+        held = [kg for _, kg in self._weights]
+        return (max(held) - min(held)) <= BASELINE_MAX_DRIFT_KG
+
+    def _held_mean(self) -> float | None:
+        """The mean of the window just judged steady, which is what to record."""
+        if not self._weights:
+            return None
+        return sum(kg for _, kg in self._weights) / len(self._weights)
 
     def band_kg(self) -> float:
         """How close counts as arrived. Never tighter than one power step."""
@@ -327,8 +375,9 @@ class CalibrationRun:
             self._inside_since_s = None
             return self._nudge(now, error_kg)
 
-        # In the band. It only counts while the patient is actually still.
-        if not obs.deck_stable:
+        # In the band. It only counts while the patient is actually still --
+        # judged on the deck's own average, for the reason in _deck_held_still.
+        if not self._deck_held_still(now, obs.deck_kg):
             self._inside_since_s = None
             self.prompt = "Please stand still — hold the rails lightly, feet flat."
             return Action(prompt=self.prompt)

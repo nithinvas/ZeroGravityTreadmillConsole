@@ -12,6 +12,7 @@ rig takes milliseconds here.
 from __future__ import annotations
 
 import asyncio
+import math
 
 import pytest
 
@@ -187,10 +188,21 @@ class Rig:
         self.body_kg = body_kg
         self.now = 0.0
         self.frozen: float | None = None
+        #: Peak-to-peak movement of the deck's own average, in kg. This is what
+        #: an unsteady patient looks like now: the console judges stillness by
+        #: whether that average wanders, not by Weighing's `stable` flag, which
+        #: on the real deck is never true because its noise floor sits above
+        #: the flag's threshold.
+        self.sway_kg = 0.0
 
     @property
     def deck_kg(self) -> float:
-        return self.body_kg * (1.0 - self.chamber.offload_fraction())
+        base = self.body_kg * (1.0 - self.chamber.offload_fraction())
+        if self.sway_kg:
+            # A slow shuffle, not sensor noise: half a cycle a second, so a
+            # two-second window sees the whole swing.
+            base += 0.5 * self.sway_kg * math.sin(2.0 * math.pi * 0.5 * self.now)
+        return base
 
     def observe(self, stable: bool = True) -> Observation:
         return Observation(
@@ -248,7 +260,8 @@ def test_the_sweep_finishes_inside_the_time_a_patient_will_stand_for():
 
 def test_a_patient_who_will_not_stand_still_is_asked_to_and_then_it_stops():
     rig = Rig()
-    run = rig.run_sweep(CalibrationRun(), stable=False)
+    rig.sway_kg = 6.0          # shifting about, well past the 1 kg tolerance
+    run = rig.run_sweep(CalibrationRun())
     assert run.phase is CalPhase.FAILED
     assert "still" in run.error.lower() or "steady" in run.error.lower()
 
@@ -325,12 +338,18 @@ class Harness:
         self.body_kg = body_kg
         self.now = 0.0
         self.stable = True
+        #: As on the Rig: an unsteady patient moves the deck's average, which is
+        #: what the console now judges, rather than flipping Weighing's flag.
+        self.sway_kg = 0.0
         self.device_ms = 0
         self.feed_pressure = True
         self.controller = BwsController(self.link, self._deck, clock=lambda: self.now)
 
     def _deck(self) -> tuple[float, bool] | None:
-        return (self.body_kg * (1.0 - self.chamber.offload_fraction()), self.stable)
+        kg = self.body_kg * (1.0 - self.chamber.offload_fraction())
+        if self.sway_kg:
+            kg += 0.5 * self.sway_kg * math.sin(2.0 * math.pi * 0.5 * self.now)
+        return (kg, self.stable)
 
     async def advance(self, seconds: float) -> None:
         steps = int(seconds / DT)
@@ -601,7 +620,7 @@ async def test_a_failed_run_is_kept_too(tmp_path):
     await h.advance(3.0)
     await h.controller.start_calibration()
     await h.advance(5.0)
-    h.stable = False              # the patient will not settle
+    h.sway_kg = 6.0               # the patient will not settle
     await h.advance(400.0)
     saved = [p.name for p in (tmp_path / "bws").glob("*.json")]
     assert saved and "done" not in saved[0]
@@ -764,3 +783,47 @@ async def test_a_dead_link_does_not_turn_a_heartbeat_into_a_fault() -> None:
     await harness.advance(1.0)       # must not raise
 
     assert harness.controller.state is BwsState.MANUAL
+
+
+# ---- the deck's noise floor, measured on the rig ---------------------------
+#
+# 10 November 2026: with a person standing as still as they could, this deck's
+# spread read 0.75-0.76 kg sample after sample -- a floor, not sway -- against
+# Weighing's 0.5 kg bar. `deck_stable` was therefore false on all 22 samples of
+# a baseline phase, twice in a row, and the run failed at 45 s telling the
+# patient to stand stiller than the hardware can measure. The average itself
+# held to a few hundred grams throughout.
+
+
+def test_a_deck_whose_noise_floor_never_settles_still_yields_a_baseline() -> None:
+    rig = Rig()
+    # deck_stable=False for the whole run, as on the rig.
+    run = rig.run_sweep(CalibrationRun(), stable=False)
+
+    assert run.phase is CalPhase.DONE, run.error
+    assert run.baseline_kg == pytest.approx(100.0, abs=1.0)
+    assert len(run.points) == 4
+
+
+def test_real_movement_is_still_refused_however_the_flag_reads() -> None:
+    # The flag saying "quiet" must not excuse a deck that is visibly moving;
+    # otherwise the fix above would just disable the check.
+    rig = Rig()
+    rig.sway_kg = 6.0
+    run = rig.run_sweep(CalibrationRun(), stable=True)
+
+    assert run.phase is CalPhase.FAILED
+    assert run.baseline_kg == 0.0 or not run.points
+
+
+def test_small_wander_is_averaged_rather_than_waited_out() -> None:
+    # Half a kilogram is inside tolerance, so the run should take the weight
+    # instead of standing there asking for better. The figure lands a little
+    # under body weight because RELAX leaves up to SETTLED_PSI of lift on the
+    # chamber, which is a separate known bias and not what this is testing.
+    rig = Rig()
+    rig.sway_kg = 0.6
+    run = rig.run_sweep(CalibrationRun(), stable=False)
+
+    assert run.phase is CalPhase.DONE, run.error
+    assert run.baseline_kg == pytest.approx(100.0, abs=1.0)
