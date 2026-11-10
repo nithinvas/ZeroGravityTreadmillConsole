@@ -173,6 +173,24 @@ bus is busy.
 
 `consecutive_failures` is reset on every success.
 
+`bmp280_sensor_poll()` was also restructured, because the first version of this
+change had a hole in it. `bmp280_sensor_init()` sets `bmp280_sensor_ready` false
+and only restores it on success, and the old `poll()` returned immediately while
+that was false — so a recovery that did not take would have been just as
+permanent as the failure it was fixing. The ready check now sits after the
+interval gate and retries the init instead of giving up:
+
+```c
+if (!bmp280_sensor_ready)
+{
+    (void)bmp280_sensor_init();
+    return;
+}
+```
+
+Re-initialising is cheap now that the waits are bounded. If the sensor is
+genuinely not fitted, this costs one failed probe every 50 ms and nothing else.
+
 ## Change 5 — enable the IWDG
 
 `firmware/main/src/main.c`
