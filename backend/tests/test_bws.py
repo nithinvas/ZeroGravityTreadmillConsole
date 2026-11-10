@@ -16,7 +16,8 @@ import math
 
 import pytest
 
-from treadmill.bws.calibration import CalibrationRun, CalPhase, Observation
+from treadmill.bws.calibration import (MIN_BASELINE_KG, CalibrationRun, CalPhase,
+                                       Observation)
 from treadmill.bws.chamber import ChamberModel
 from treadmill.bws.controller import (CEILING_PSI, PAUSE_BUDGET_S, STALE_S,
                                        BwsController, BwsError, BwsState)
@@ -925,3 +926,47 @@ def test_a_pause_is_not_charged_against_the_point_it_interrupted() -> None:
     run.absorb_pause(4.0)
 
     assert run._phase_started_s == pytest.approx(before + 4.0)
+
+
+# ---- calibrating against nothing ------------------------------------------
+#
+# 10 November 2026: a run was started with an empty deck. It took 1.2 kg as the
+# body weight and reported all three targets reached in 33 seconds, with
+# measured offload reading -60% -- 100 x (1 - 1.9/1.2), which is what dividing
+# noise by noise gives you. It reached DONE. Only the fit-quality gate noticing
+# a stray point stopped a mapping being installed, and that is luck: a kinder
+# noise pattern passes R-squared on nonsense, and the hold loop then drives
+# pressure from a line that believes the patient weighs a kilogram.
+
+
+@pytest.mark.asyncio
+async def test_calibration_is_refused_before_the_pump_runs_on_an_empty_deck() -> None:
+    harness = Harness()
+    harness.body_kg = 1.9
+    await harness.advance(1.0)
+    await harness.controller.tare()
+    await harness.advance(3.0)
+
+    with pytest.raises(BwsError, match="only carrying"):
+        await harness.controller.start_calibration()
+
+    assert harness.controller.power == 0
+    assert harness.link.commands.count(0) == len(harness.link.commands)
+
+
+def test_a_baseline_too_light_to_be_a_patient_stops_the_run() -> None:
+    # The backstop, for a patient who steps off between starting and BASELINE.
+    rig = Rig(body_kg=1.9)
+    run = rig.run_sweep(CalibrationRun())
+
+    assert run.phase is CalPhase.FAILED
+    assert "too little" in run.error
+    assert run.baseline_kg == 0.0
+
+
+def test_a_real_patient_is_not_caught_by_the_guard() -> None:
+    # The line is about an empty deck, not about who may use the machine.
+    rig = Rig(body_kg=MIN_BASELINE_KG + 5.0)
+    run = rig.run_sweep(CalibrationRun())
+
+    assert run.phase is CalPhase.DONE, run.error

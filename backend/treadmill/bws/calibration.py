@@ -98,6 +98,22 @@ BASELINE_TIMEOUT_S = 45.0
 #: The same correction the hold loop needed, for the same reason.
 BASELINE_MAX_DRIFT_KG = 1.0
 
+#: The least a patient can plausibly weigh, for the purpose of refusing to
+#: calibrate against nothing.
+#:
+#: Watched this happen on 10 November 2026: a run was started with an empty
+#: deck, took 1 kg as the body weight, and reported all three targets reached
+#: within 33 seconds -- offload against a 1 kg baseline is arithmetic, not
+#: measurement, and the figures came out negative. It reached DONE. The only
+#: thing that stopped a mapping being installed was the fit-quality gate
+#: noticing one point was off, which is luck rather than a safeguard: a
+#: different noise pattern passes R-squared on nonsense and the hold loop then
+#: drives pressure from a line that believes the patient weighs a kilogram.
+#:
+#: Deliberately low. This is not a judgement about who may use the machine --
+#: it is the line below which the deck is obviously carrying no one.
+MIN_BASELINE_KG = 20.0
+
 
 class CalPhase(StrEnum):
     TARE = "tare"
@@ -323,7 +339,13 @@ class CalibrationRun:
                 return Action()
             # The mean of the window, not the last sample: the window is what
             # was judged steady, so it is what should be recorded.
-            self.baseline_kg = self._held_mean() or obs.deck_kg
+            measured = self._held_mean() or obs.deck_kg
+            if measured < MIN_BASELINE_KG:
+                return self._fail(
+                    f"The deck is only carrying {measured:.1f} kg, which is too "
+                    f"little to be the patient's weight. Check that they are "
+                    f"standing on the deck with both feet, then start again.")
+            self.baseline_kg = measured
             self.points.append(OffloadPoint(
                 offload_percent=0.0, gauge_psi=0.0, power_percent=0,
                 deck_kg=self.baseline_kg, at_s=round(self._elapsed(now), 1)))

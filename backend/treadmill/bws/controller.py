@@ -34,7 +34,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from treadmill.bws.calibration import CalibrationRun, CalPhase, Observation
+from treadmill.bws.calibration import (MIN_BASELINE_KG, CalibrationRun, CalPhase,
+                                       Observation)
 from treadmill.bws.hold import PressureHold
 from treadmill.bws.link import BwsLink, BwsUnavailable
 from treadmill.bws.mapping import OffloadMapping, fit_mapping
@@ -427,10 +428,21 @@ class BwsController:
                 raise BwsError(f"Clear the fault first: {self.fault}")
             if not self.tared:
                 raise BwsError("Tare the pressure sensor before calibrating.")
-            if self.deck_reader() is None:
+            reading = self.deck_reader()
+            if reading is None:
                 raise BwsError("The load cells are not calibrated, so the console "
                                "cannot measure how much weight is being taken off. "
                                "Calibrate the scale first.")
+            # Refuse before the pump runs, not three phases in. Every offload
+            # figure is measured against the weight on this deck, so starting
+            # with nothing on it does not produce a bad calibration -- it
+            # produces arithmetic on noise, and the numbers come out large and
+            # negative because a kilogram of wobble is most of a kilogram of
+            # baseline.
+            if reading[0] < MIN_BASELINE_KG:
+                raise BwsError(
+                    f"The deck is only carrying {reading[0]:.1f} kg. Have the "
+                    f"patient stand on it with both feet before calibrating.")
             await self._command(0)
             self.hold = None
             self.target_offload = None
