@@ -7,6 +7,12 @@ not from reading alone — every claim below has a number behind it.
 Nothing here has been flashed or tested on hardware. It needs review before it
 goes on a board, and the first run should be a weighted dummy.
 
+**Build status.** Changes 1–4 compile clean — `Triac.c`, `application.c`,
+`bmp280.c` and `bmp280_sensor.c` produced no errors and no new warnings.
+Change 5 failed on first attempt and is fixed; see its section for what was
+wrong and what still needs confirming on hardware. The whole thing has not been
+linked or flashed.
+
 ## What was wrong
 
 Three symptoms, all traced to the same place:
@@ -203,6 +209,41 @@ A reset also stops the pump, since `g_triac_enabled` is statically zero at boot
 and nothing re-arms it without a host command. That makes the watchdog the
 recovery for any hang the dead-man cannot see.
 
+**This one did not compile first time, and the fix is worth recording.** The
+first version called `RCC_LSICmd(ENABLE)` and waited on `RCC_FLAG_LSIRDY`, which
+is the STM32 pattern and wrong here:
+
+```
+error: 'RCC_FLAG_LSIRDY' undeclared; did you mean 'RCC_FLAG_HSIRDY'?
+warning: implicit declaration of function 'RCC_LSICmd'
+```
+
+This part has no LSI. The CH32X035/X033 datasheet clocks the IWDG from
+**HSI/1024** — about 46.875 kHz at a 48 MHz HSI — and HSI is already running
+because the core is on it, so there is nothing to enable. That is exactly why
+those two symbols are absent from the SPL.
+
+```c
+IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
+IWDG_SetPrescaler(IWDG_Prescaler_64);    /* 46875 / 64 = 732 Hz */
+IWDG_SetReload(366);                     /* 366 / 732 Hz ~= 500 ms */
+IWDG_ReloadCounter();
+IWDG_Enable();
+```
+
+Two caveats for whoever reviews this:
+
+* **The reference manual contradicts itself** on the IWDG clock — one fragment
+  says LSI, another HSI/1024, and the clock tree should be the tiebreaker. The
+  datasheet and the absent SPL symbols both point to HSI/1024.
+* **Confirm the timing on hardware** by stalling the loop deliberately. Note
+  which way an error lands: HSI cannot exceed 48 MHz, so a wrong assumption
+  makes the window *longer* than 500 ms, never shorter — a weaker backstop
+  rather than spurious resets of a healthy board.
+
+Because the source is HSI rather than a separate oscillator, this watchdog
+cannot catch a failure of the clock it is counting.
+
 ## Change 6 — the console heartbeat (already deployed)
 
 `backend/treadmill/bws/controller.py`
@@ -248,6 +289,14 @@ calibration through. 3 is what stops you walking to the machine.
 - **Check for pull-up resistors on SDA/SCL** (4.7 kΩ). Not implicated now that
   `AF_PP` is cleared, but a marginal bus has to come from somewhere, and the
   measured escalation says this one is marginal.
+- **Two pre-existing implicit declarations in the same build**, neither of them
+  from these changes, both cheap to fix and both real:
+  `ext_adc.c:60` calls `Delay_Us()` with no declaration in scope (it needs
+  `#include "debug.h"`, which is what `bmp280_sensor.c` now does), and
+  `dll.c:83,93` call `generate_crc_table()` and `update_crc()`, which are
+  defined in `main.c` with no header declaring them. An implicit declaration
+  makes the compiler assume `int f()`; it happens to work here, but it is one
+  signature change or one LTO build away from not working.
 - **Whether the board also browns out** when the pump switches. A reset ends a
   pump burst just as an unstalled loop does, and both produce a USB disconnect
   followed by re-enumeration a second or two later. Note the time of the next
