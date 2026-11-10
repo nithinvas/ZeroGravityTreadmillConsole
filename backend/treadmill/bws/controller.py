@@ -107,6 +107,9 @@ class BwsController:
         self.ambient_psi: float | None = None
         self.gauge_psi: float | None = None
         self.absolute_psi: float | None = None
+        #: Triac commands handed to the link without it raising. Not proof the
+        #: board acted -- nothing in the protocol offers that.
+        self.commands_sent = 0
         self.target_offload: float | None = None
         self.mapping: OffloadMapping | None = None
         self.run: CalibrationRun | None = None
@@ -164,7 +167,20 @@ class BwsController:
             "measured_offload": offload_now,
             "calibration": self.run.progress() if self.run is not None else None,
             "mapping": self.mapping.as_dict() if self.mapping is not None else None,
+            # How far a command provably got. The board acknowledges nothing,
+            # so "sent" means the link accepted it, not that the pump ran.
+            "commands": {"sent": self.commands_sent} | self._send_stats(),
         }
+
+    def _send_stats(self) -> dict[str, int]:
+        """The link's own view of the outbound path, if it offers one."""
+        stats = getattr(self.link, "send_stats", None)
+        if stats is None:
+            return {}
+        try:
+            return stats()
+        except Exception:       # a counter must never break the snapshot
+            return {}
 
     # ---- pressure in ------------------------------------------------------
 
@@ -529,6 +545,7 @@ class BwsController:
         if self.link is None:
             raise BwsError("This machine has no pump fitted.")
         await self.link.set_power(percent)
+        self.commands_sent += 1
         self.power = percent
 
     async def _fail(self, why: str) -> None:

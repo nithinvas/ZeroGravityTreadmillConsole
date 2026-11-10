@@ -85,3 +85,22 @@ test("the measured offload is labelled as coming from the load cells", () => {
   expect(screen.getByText("39.2")).toBeInTheDocument();
   expect(screen.getByText(/from the load cells/i)).toBeInTheDocument();
 });
+
+test("a refused command is called out, not left to look like a quiet pump", () => {
+  render(<OffloadPanel bws={{
+    ...BWS_CALIBRATED,
+    power_percent: 80,
+    commands: { sent: 3, refused: 2, queued: 0 },
+  }} />);
+  expect(screen.getByText("Commands out")).toBeInTheDocument();
+  expect(screen.getByText("3")).toBeInTheDocument();
+  expect(screen.getByText(/2 REFUSED/)).toBeInTheDocument();
+});
+
+test("no refusals reads as none refused rather than as nothing at all", () => {
+  render(<OffloadPanel bws={{
+    ...BWS_CALIBRATED,
+    commands: { sent: 5, refused: 0, queued: 0 },
+  }} />);
+  expect(screen.getByText(/none refused/)).toBeInTheDocument();
+});

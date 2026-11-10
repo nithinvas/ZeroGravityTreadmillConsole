@@ -79,6 +79,7 @@ export const BWS_ABSENT: BwsState = {
   saturated: false, tared: false, calibrated: false, ceiling_psi: 0.85,
   target_offload: null, settled: false, deck_kg: null, deck_stable: null,
   measured_offload: null, calibration: null, mapping: null,
+  commands: { sent: 0, refused: 0, queued: 0 },
 };
 
 /** A pump that is fitted, tared and calibrated: the rig after bring-up. */

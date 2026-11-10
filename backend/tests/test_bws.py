@@ -19,6 +19,7 @@ from treadmill.bws.calibration import CalibrationRun, CalPhase, Observation
 from treadmill.bws.chamber import ChamberModel
 from treadmill.bws.controller import CEILING_PSI, BwsController, BwsError, BwsState
 from treadmill.bws.hold import PressureHold
+from treadmill.bws.link import BwsUnavailable
 from treadmill.bws.mapping import MIN_R_SQUARED, OffloadPoint, fit_mapping
 from treadmill.processor import PressureSample
 from treadmill.protocol import frames
@@ -617,3 +618,82 @@ async def test_a_disk_that_will_not_take_the_run_does_not_stop_the_pump_loop(tmp
     await h.controller.start_calibration()
     await h.advance(200.0)
     assert h.controller.calibrated, "a logging failure must not fail the run"
+
+
+# ---- can we tell a silent pump from a command that never left? ------------
+#
+# The board acknowledges nothing, so when the pump does not move there are two
+# stories and the console used to tell neither: the link refused the payload, or
+# the board took it and the pump did not respond. These cover the counters that
+# separate them.
+
+
+class CountingSource:
+    """A packet source that refuses some payloads, like a full link window."""
+
+    def __init__(self, refuse_after: int | None = None) -> None:
+        self.sent: list[bytes] = []
+        self.link_tx_refused = 0
+        self.outbound_depth = 0
+        self._refuse_after = refuse_after
+
+    def queue_payload(self, payload: bytes) -> None:
+        if self._refuse_after is not None and len(self.sent) >= self._refuse_after:
+            # The real source counts the refusal and returns; it does not raise.
+            self.link_tx_refused += 1
+            return
+        self.sent.append(payload)
+
+
+@pytest.mark.asyncio
+async def test_a_command_the_link_took_is_counted_as_sent() -> None:
+    from treadmill.bws.link import UsbBwsLink
+
+    source = CountingSource()
+    link = UsbBwsLink(source)
+    controller = BwsController(link, lambda: (80.0, True), clock=lambda: 0.0)
+
+    await controller.manual_power(40)
+
+    assert controller.snapshot()["commands"] == {"sent": 1, "refused": 0, "queued": 0}
+    assert source.sent == [bytes([6, 40])]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_payload_shows_up_as_refused_not_as_silence() -> None:
+    from treadmill.bws.link import UsbBwsLink
+
+    source = CountingSource(refuse_after=0)
+    controller = BwsController(UsbBwsLink(source), lambda: (80.0, True),
+                               clock=lambda: 0.0)
+
+    await controller.manual_power(40)
+
+    commands = controller.snapshot()["commands"]
+    # The host still believes it commanded 40 -- queue_payload did not raise --
+    # but the refusal is now visible instead of being indistinguishable from a
+    # pump that ignored the order.
+    assert commands["sent"] == 1
+    assert commands["refused"] == 1
+    assert source.sent == []
+
+
+@pytest.mark.asyncio
+async def test_the_snapshot_survives_a_link_with_no_counters() -> None:
+    # The simulated board and the test fakes offer no send_stats. A missing
+    # counter must not take the whole panel down.
+    harness = Harness()
+    await harness.controller.manual_power(30)
+
+    assert harness.controller.snapshot()["commands"] == {"sent": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_send_is_not_counted_as_sent() -> None:
+    link = FakeLink(fail=True)
+    controller = BwsController(link, lambda: (80.0, True), clock=lambda: 0.0)
+
+    with pytest.raises(BwsUnavailable):
+        await controller.manual_power(40)
+
+    assert controller.snapshot()["commands"]["sent"] == 0

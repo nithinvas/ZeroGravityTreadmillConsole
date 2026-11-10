@@ -125,6 +125,12 @@ export interface BwsState {
   deck_stable: boolean | null;
   /** From the load cells, against this session's baseline. The truth, not the target. */
   measured_offload: number | null;
+  /**
+   * How far a triac command provably got. The board acknowledges nothing, so
+   * `sent` means the link took the payload — not that the pump ran. `refused`
+   * rising while the pump stays silent means the command never left the host.
+   */
+  commands: { sent: number; refused?: number; queued?: number };
   calibration: {
     phase: string;
     prompt: string;

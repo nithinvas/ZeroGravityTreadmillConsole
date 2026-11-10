@@ -26,6 +26,9 @@ export function OffloadPanel({ bws: b }: { bws: BwsState }) {
   const [power, setPower] = useState(0);
   const [offload, setOffload] = useState(30);
   const [acknowledged, setAcknowledged] = useState(false);
+  // Refusals mean the link would not carry the payload, so the board never saw
+  // it. Nothing else distinguishes that from a pump that did not respond.
+  const refused = b.commands?.refused ?? 0;
 
   const send = async (path: string, body?: object) => {
     setBusy(true);
@@ -119,6 +122,11 @@ export function OffloadPanel({ bws: b }: { bws: BwsState }) {
                  unit="% from the load cells" />
         <Readout label="Readings" value={b.pressure_fresh ? "arriving" : "stopped"}
                  unit="about 4 a second" tone={b.pressure_fresh ? "" : "warn"} />
+        {/* The board acknowledges no command, so this is the only way to tell a
+            pump that ignored an order from one that never received it. */}
+        <Readout label="Commands out" value={String(b.commands?.sent ?? 0)}
+                 unit={refused > 0 ? `sent — ${refused} REFUSED` : "sent, none refused"}
+                 tone={refused > 0 ? "warn" : ""} />
       </div>
 
       {/* Largest control, fixed position, always enabled. */}

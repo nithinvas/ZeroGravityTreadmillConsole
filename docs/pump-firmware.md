@@ -50,6 +50,28 @@ loop — while the triac keeps firing from its own ISR, because that is timer
 driven and does not care that the main loop has stopped. A watchdog turns that
 from "pump runs for ever" into "board resets", and the reset is survivable.
 
+**This is no longer hypothetical.** Observed on the rig on 10 November 2026,
+first run with the pump wired to mains:
+
+| Time (UTC) | What the console saw |
+|---|---|
+| 07:49:54 | pressure gap, 1150 ms — *pump had no mains yet* |
+| 07:52:44 | pressure gap, 850 ms — *still no mains* |
+| 07:54:55 | host cut the pump: readings had stopped while it ran |
+| 07:55:14 | sensor returned after a **17,850 ms** blackout |
+| 07:57:26 | tare succeeded, ambient 13.6996 psi |
+| after that | readings stopped and **did not come back** |
+
+Two things matter here. The first gaps happened *before* the pump had mains, so
+this is not only triac noise — the I²C read looks fragile by itself. And the
+final stop was permanent: the board needed a power cycle, while ADC sampling
+carried on at ~926 Sa/s throughout. So the ADC path survives whatever wedges
+the sensor, which points at the blocking read rather than at the board as a
+whole.
+
+A bounded read that gives up and retries would have turned all of this into a
+few dropped readings instead of a dead subsystem.
+
 ## 5. Bump `DEF_FILE_VERSION`
 
 `bcdDevice` is still `0x0100`, so this firmware is indistinguishable from the
@@ -85,6 +107,27 @@ have tested.
 `delay_us = 9000 - 70 * pct` assumes a 10 ms half-cycle. On 60 Hz the half cycle
 is 8.33 ms, so commands 1 through 9 fall outside it and do nothing at all. Worth
 a comment at minimum, and a build-time constant if this ever ships to 60 Hz.
+
+## 9. Acknowledge `TRIAC_SET_POWER`, or report the triac back
+
+`TRIAC_SET_POWER` returns nothing. `Triac_RequestPower()` sets a flag,
+`Triac_Poll()` applies it, and no packet ever says it happened. The only
+evidence a pump command arrived is the chamber pressure moving.
+
+That is survivable while the pressure sensor is reliable. Request 4 above shows
+it is not. With the sensor wedged, the console cannot distinguish:
+
+* the command never left the host,
+* the board never received it,
+* the board received it and the pump did not run,
+* the pump ran and the chamber is leaking.
+
+The host now counts what it can see — payloads accepted by the link, and
+payloads the link refused — which separates the first case from the rest. The
+remaining three need one byte from the board. Either an ack for the packet, or
+the current triac percentage included in an existing outbound packet, would do
+it; the second is better, because it also catches a triac that was commanded
+before a board reset and is still firing.
 
 ## Two things that are fine, noted so they are not "fixed"
 

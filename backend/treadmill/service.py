@@ -379,6 +379,11 @@ class Console:
             "up": link.initialised,
             "queued": link.queued,
             "write_timeouts": getattr(self.source, "link_write_timeouts", 0),
+            # Payloads the link would not take (window full, or the board muted
+            # pending an ack). A pump command that does nothing and a refusal
+            # here are the same silence otherwise.
+            "tx_refused": getattr(self.source, "link_tx_refused", 0),
+            "outbound_depth": getattr(self.source, "outbound_depth", 0),
         } | asdict(link.counters)
 
     def _on_treadmill_event(self, event: TreadmillEvent) -> None:
