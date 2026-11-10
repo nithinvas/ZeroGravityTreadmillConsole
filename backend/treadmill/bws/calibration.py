@@ -206,6 +206,30 @@ class CalibrationRun:
     def _elapsed(self, now: float) -> float:
         return 0.0 if self._started_s is None else now - self._started_s
 
+    def absorb_pause(self, seconds: float) -> None:
+        """Move every deadline on by `seconds`, as if the wait had not happened.
+
+        Called when the console has held the run still -- the pressure sensor
+        dropped out and the pump was stopped until it came back. Without this,
+        a second or two of waiting is charged against the point's own budget and
+        a couple of dropouts can time out a point that was progressing fine.
+
+        Everything measured in elapsed time has to move together, including the
+        stillness timer: the patient was asked to stay as they were, so the
+        seconds they spent waiting should not count as seconds spent steady.
+        """
+        if seconds <= 0:
+            return
+        self._phase_started_s += seconds
+        self._next_step_s += seconds
+        if self._started_s is not None:
+            self._started_s += seconds
+        if self._inside_since_s is not None:
+            self._inside_since_s += seconds
+        # The chamber has been emptying throughout, so the weights gathered
+        # before the pause describe a deck that no longer exists.
+        self._weights.clear()
+
     def _enter(self, phase: CalPhase, now: float, prompt: str) -> None:
         self.timings[str(self.phase)] = (
             self.timings.get(str(self.phase), 0.0) + (now - self._phase_started_s))

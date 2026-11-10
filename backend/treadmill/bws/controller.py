@@ -71,7 +71,24 @@ SATURATION_MARGIN_PSI = 0.05
 #: No new reading for this long with the pump running is a fault. Four sensor
 #: periods: long enough to ride out a dropped packet, short enough that a wedged
 #: I2C read does not leave the pump going for a second.
-STALE_S = 1.0
+#: How long the pump may run without a new pressure reading.
+#:
+#: Was 1.0 s, which turned out to sit just under the board's own recovery time.
+#: Measured on the rig on 10 November 2026, after the firmware learned to free a
+#: stuck I2C bus: 17 dropouts, median 359 ms, worst 1350 ms. Thirteen passed
+#: unnoticed; the four over a second each killed a calibration the board would
+#: have recovered from a third of a second later.
+#:
+#: 2.5 s clears the worst of those with room to spare and still stops the pump
+#: promptly on a sensor that is genuinely gone. The chamber empties in about
+#: five seconds unaided, so the exposure this adds is small.
+STALE_S = 2.5
+
+#: Total time a run may spend waiting for the sensor before giving up on it.
+#: Generous against a 1.35 s worst case -- several dropouts in one run should be
+#: survivable -- but finite, because a sensor that never returns must not leave
+#: a calibration waiting indefinitely with a patient standing in the harness.
+PAUSE_BUDGET_S = 20.0
 #: How long a tare takes, and how quiet it has to be.
 TARE_WINDOW_S = 2.0
 TARE_MAX_SPREAD_PSI = 0.02
@@ -123,6 +140,8 @@ class BwsController:
         #: board acted -- nothing in the protocol offers that.
         self.commands_sent = 0
         self._last_beat_s: float | None = None
+        self._paused_since_s: float | None = None
+        self._paused_total_s = 0.0
         self.target_offload: float | None = None
         self.mapping: OffloadMapping | None = None
         self.run: CalibrationRun | None = None
@@ -275,6 +294,15 @@ class BwsController:
             return
         if await self._cut_out_if_needed():
             return
+        if self._paused_since_s is not None and self._pressure_fresh():
+            # Readings are back. The run should not be charged for the wait, or
+            # a couple of dropouts would time out a point that was going fine.
+            waited = now - self._paused_since_s
+            self._paused_total_s += waited
+            self._paused_since_s = None
+            if self.run is not None:
+                self.run.absorb_pause(waited)
+            self.prompt = self.run.prompt if self.run is not None else ""
         # After the cut-outs, never before: a heartbeat asserts the power we
         # currently hold, and the tick that decides to stop must not spend one
         # last beat re-asserting the power it is stopping.
@@ -319,9 +347,28 @@ class BwsController:
                 f"Chamber pressure reached {self.gauge_psi:.2f} psi, past the "
                 f"{CEILING_PSI:.2f} psi limit this console allows. The pump is off.")
             return True
-        if self.power > 0 and not self._pressure_fresh():
-            await self._fail("The pressure readings stopped arriving while the pump "
-                             "was running, so the pump was switched off.")
+        # Note the pause itself counts as a reason to keep looking: stopping the
+        # pump sets power to 0, so a test on power alone would find nothing
+        # wrong on the very next tick and let the run march on blind.
+        if (self.power > 0 or self._paused_since_s is not None) \
+                and not self._pressure_fresh():
+            # Stop the pump either way -- driving a chamber we cannot see is
+            # never right. But a calibration should not be thrown away for a
+            # dropout the board recovers from in about a second: hold the run
+            # where it is, and let it carry on when readings come back. The
+            # same patience the sweep already shows a patient who shifts.
+            await self._command(0)
+            if self.state is BwsState.CALIBRATING and self.run is not None:
+                now = self._clock()
+                if self._paused_since_s is None:
+                    self._paused_since_s = now
+                waited = self._paused_total_s + (now - self._paused_since_s)
+                if waited <= PAUSE_BUDGET_S:
+                    self.prompt = ("Waiting for the pressure sensor. Stay as you "
+                                   "are -- the chamber is letting itself down.")
+                    return True
+            self._enter_fault("The pressure readings stopped arriving while the pump "
+                              "was running, so the pump was switched off.")
             return True
         if self.state is BwsState.MANUAL:
             return False     # a technician is driving; no automatic behaviour

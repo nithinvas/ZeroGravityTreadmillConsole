@@ -18,7 +18,8 @@ import pytest
 
 from treadmill.bws.calibration import CalibrationRun, CalPhase, Observation
 from treadmill.bws.chamber import ChamberModel
-from treadmill.bws.controller import CEILING_PSI, BwsController, BwsError, BwsState
+from treadmill.bws.controller import (CEILING_PSI, PAUSE_BUDGET_S, STALE_S,
+                                       BwsController, BwsError, BwsState)
 from treadmill.bws.hold import PressureHold
 from treadmill.bws.link import BwsUnavailable
 from treadmill.bws.mapping import MIN_R_SQUARED, OffloadPoint, fit_mapping
@@ -827,3 +828,100 @@ def test_small_wander_is_averaged_rather_than_waited_out() -> None:
 
     assert run.phase is CalPhase.DONE, run.error
     assert run.baseline_kg == pytest.approx(100.0, abs=1.0)
+
+
+# ---- surviving the dropouts the board actually has ------------------------
+#
+# 10 November 2026, after the firmware learned to free a stuck I2C bus: 17
+# dropouts in half an hour, median 359 ms, worst 1350 ms. The console gave up
+# at 1.0 s, so the four over a second each threw away a calibration the board
+# recovered from a third of a second later.
+
+
+@pytest.mark.asyncio
+async def test_a_dropout_shorter_than_the_threshold_is_never_noticed() -> None:
+    harness = Harness()
+    await harness.advance(1.0)          # a reading has to arrive before one can stop
+    await harness.controller.manual_power(40)
+    harness.feed_pressure = False
+    await harness.advance(1.4)          # the rig's worst measured gap
+    assert harness.controller.state is BwsState.MANUAL
+    assert harness.controller.fault == ""
+
+
+@pytest.mark.asyncio
+async def test_a_dropout_mid_calibration_pauses_it_rather_than_failing_it() -> None:
+    harness = Harness()
+    await harness.advance(1.0)
+    await harness.controller.tare()
+    await harness.advance(3.0)
+    await harness.controller.start_calibration()
+    await harness.advance(15.0)         # mid-seat, pump running
+    assert harness.controller.state is BwsState.CALIBRATING
+    assert harness.controller.power > 0
+
+    harness.feed_pressure = False
+    await harness.advance(4.0)          # past STALE_S, inside the budget
+
+    # Pump off, but the run is still alive and says what it is waiting for.
+    assert harness.controller.state is BwsState.CALIBRATING
+    assert harness.controller.power == 0
+    assert "sensor" in harness.controller.snapshot()["prompt"].lower()
+
+    harness.feed_pressure = True
+    await harness.advance(30.0)
+    assert harness.controller.state is BwsState.CALIBRATING
+    assert harness.controller.fault == ""
+
+
+@pytest.mark.asyncio
+async def test_a_sensor_that_never_returns_still_stops_the_run() -> None:
+    # Patience has to be finite: somebody is standing in the harness.
+    harness = Harness()
+    await harness.advance(1.0)
+    await harness.controller.tare()
+    await harness.advance(3.0)
+    await harness.controller.start_calibration()
+    await harness.advance(15.0)
+
+    harness.feed_pressure = False
+    await harness.advance(PAUSE_BUDGET_S + 5.0)
+
+    assert harness.controller.state is BwsState.FAULT
+    assert harness.controller.power == 0
+    assert "stopped arriving" in harness.controller.fault
+
+
+@pytest.mark.asyncio
+async def test_the_pump_stops_the_moment_readings_do_even_while_waiting() -> None:
+    # The pause is about keeping the run, not about keeping the pump running.
+    harness = Harness()
+    await harness.advance(1.0)
+    await harness.controller.tare()
+    await harness.advance(3.0)
+    await harness.controller.start_calibration()
+    await harness.advance(15.0)
+    assert harness.controller.power > 0
+
+    harness.feed_pressure = False
+    await harness.advance(STALE_S + 0.3)
+
+    assert harness.controller.power == 0
+
+
+def test_a_pause_is_not_charged_against_the_point_it_interrupted() -> None:
+    run = CalibrationRun()
+    rig = Rig()
+    # Get it into the sweep, then take a reading of how far along the phase is.
+    while run.phase is not CalPhase.HOLD and rig.now < 200.0:
+        action = run.step(rig.observe())
+        if action.power_percent is not None:
+            rig.chamber.set_power(action.power_percent)
+        rig.chamber.advance(DT)
+        rig.now += DT
+    assert run.phase is CalPhase.HOLD
+
+    before = run._phase_started_s
+    run.absorb_pause(4.0)
+
+    assert run._phase_started_s == pytest.approx(before + 4.0)
