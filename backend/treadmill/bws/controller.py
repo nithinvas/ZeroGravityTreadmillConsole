@@ -48,6 +48,18 @@ log = get_logger("bws")
 #: should notice a stale sensor promptly, and that is a timing check, not a
 #: measurement.
 TICK_S = 0.1
+
+#: How often to re-send the current pump power while it is running.
+#:
+#: The board's triac now has a dead-man switch in its zero-cross interrupt: it
+#: stops firing if nothing has been heard for about 300 ms. That is what finally
+#: makes the pump stoppable when the board's main loop stalls -- but it only
+#: works if something keeps speaking. The host has no reason to resend a power
+#: it has not changed, so it has to say it anyway.
+#:
+#: Comfortably inside the board's window, and only while the pump is actually
+#: running: a heartbeat for an idle pump would be asking for the pump to start.
+HEARTBEAT_S = 0.2
 #: Gauge pressure the console refuses to go past, whatever it was asked for.
 #: The BMP280 reads to about 1.26 psi above ambient and then silently stops
 #: rising, so this sits well short of that and well above a 100 kg patient at
@@ -110,6 +122,7 @@ class BwsController:
         #: Triac commands handed to the link without it raising. Not proof the
         #: board acted -- nothing in the protocol offers that.
         self.commands_sent = 0
+        self._last_beat_s: float | None = None
         self.target_offload: float | None = None
         self.mapping: OffloadMapping | None = None
         self.run: CalibrationRun | None = None
@@ -262,6 +275,10 @@ class BwsController:
             return
         if await self._cut_out_if_needed():
             return
+        # After the cut-outs, never before: a heartbeat asserts the power we
+        # currently hold, and the tick that decides to stop must not spend one
+        # last beat re-asserting the power it is stopping.
+        await self._heartbeat(now)
         if self.state is BwsState.IDLE:
             return
 
@@ -271,6 +288,25 @@ class BwsController:
             await self._tick_calibration(now, reading)
         elif self.state is BwsState.HOLDING:
             await self._tick_hold(now)
+
+    async def _heartbeat(self, now: float) -> None:
+        """Keeps the board's dead-man fed while the pump is running.
+
+        Deliberately not routed through `_command`: this asserts the power the
+        controller already decided on, so it must not look like a new decision,
+        bump the command count, or revive a pump that something has since cut
+        out. If the link is gone there is nothing to keep alive and the real
+        cut-outs will deal with it, so a failure here is not worth a fault.
+        """
+        if self.power <= 0 or self.link is None:
+            return
+        if self._last_beat_s is not None and now - self._last_beat_s < HEARTBEAT_S:
+            return
+        self._last_beat_s = now
+        try:
+            await self.link.set_power(self.power)
+        except BwsUnavailable:
+            pass
 
     async def _cut_out_if_needed(self) -> bool:
         """The four things that stop the pump. Checked before anything drives it."""

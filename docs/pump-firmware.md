@@ -70,7 +70,39 @@ the sensor, which points at the blocking read rather than at the board as a
 whole.
 
 A bounded read that gives up and retries would have turned all of this into a
-few dropped readings instead of a dead subsystem.
+few dropped readings instead of a dead subsystem. Both are now implemented —
+see below.
+
+**What was actually wrong, after reading the code properly.** Three things, none
+of them the pin configuration:
+
+1. `BMP280_I2C_TIMEOUT` was `200000` *spin iterations*, each costing five flag
+   reads plus an `I2C_CheckEvent` — roughly 125 ms, and a single read waits
+   several times in sequence. One failed read therefore blocked the main loop
+   for about a second. That loop also drains the ADC and services USB, which is
+   why a sensor glitch showed up as 4–5% dropped samples, 2,121 USB timeouts and
+   11 link reconnects. Now `2000`, about 1–2 ms, against a ~700 µs read.
+2. A failed read did nothing at all — no retry, no re-init.
+   `bmp280_sensor_ready` stayed `true`, `bmp280_sensor_init()` was never called
+   again, and nothing could clear a latched `BUSY` or free a slave holding SDA
+   low. So the board had two states: working, and silent until power was
+   removed. That is the whole explanation for the replugging. Now five
+   consecutive failures trigger nine SCL clocks with SDA released, then a full
+   re-init.
+3. No IWDG. Now enabled at 500 ms, which only became safe once (1) bounded the
+   worst loop pass.
+
+**A correction, recorded so nobody chases it.** An earlier draft of this
+document claimed the I²C pins were wrong — `GPIO_Mode_AF_PP` where I²C needs
+open-drain. That was wrong. WCH's own CH32X035 I²C example uses `AF_PP`, and
+its header comment states plainly that *"during the I2C communication process,
+the pins are open drain outputs"*: the peripheral drives them open-drain once
+the alternate function is engaged, whatever the GPIO config says. `AF_PP` is
+correct and should be left alone.
+
+Worth noting for comparison: every wait in that WCH example is an unbounded
+`while(...)` with no error checking, so this driver was already better than the
+reference. It should not be regressed toward it.
 
 ## 5. Bump `DEF_FILE_VERSION`
 
@@ -108,7 +140,37 @@ have tested.
 is 8.33 ms, so commands 1 through 9 fall outside it and do nothing at all. Worth
 a comment at minimum, and a build-time constant if this ever ships to 60 Hz.
 
-## 9. Acknowledge `TRIAC_SET_POWER`, or report the triac back
+## 9. The triac must be stoppable by whatever is still running — DONE
+
+Implemented on 10 November 2026; written up here because it changes the safety
+story and because it is the one change nobody should revert.
+
+The triac fires from the zero-cross EXTI handler, which keeps running whatever
+the main loop does. `g_triac_enabled` could only be changed from
+`Triac_ApplyPower()`, reachable only from `Triac_Poll()` in the main loop. So a
+stalled loop meant a pump that could not be switched off — and
+`Triac_RequestPower()` had exactly one caller, the host packet dispatcher, so
+there was no path at all by which the board stopped the pump on its own:
+`link_deactivate()` does not touch it, there was no watchdog, and there is no
+over-pressure cut-out.
+
+Measured on the rig: the pump ran for 2–3 seconds *after* the board had stopped
+sending data. That is one second for the host to notice the silence plus one to
+two for the board to become able to listen. When the loop did not recover, the
+pump ran until the USB lead was pulled.
+
+Fixed by putting a dead-man counter in the same ISR that does the firing,
+counting mains half-cycles, refreshed by any received host packet. The console
+re-asserts the current power every 200 ms so an unchanged power still counts as
+contact. `SysTick` was not usable: it is configured as a free-running timebase
+for `get_time_ms()`, not a periodic tick.
+
+Note this supersedes request 1 for the stall case. Cutting the triac in
+`link_deactivate()` is still worth doing, but it would not have helped here —
+`link_deactivate()` is itself reached from the main loop, so a stalled loop
+never calls it either.
+
+## 10. Acknowledge `TRIAC_SET_POWER`, or report the triac back
 
 `TRIAC_SET_POWER` returns nothing. `Triac_RequestPower()` sets a flag,
 `Triac_Poll()` applies it, and no packet ever says it happened. The only

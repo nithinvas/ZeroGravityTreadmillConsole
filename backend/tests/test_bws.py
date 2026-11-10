@@ -697,3 +697,70 @@ async def test_a_failed_send_is_not_counted_as_sent() -> None:
         await controller.manual_power(40)
 
     assert controller.snapshot()["commands"]["sent"] == 0
+
+
+# ---- feeding the board's dead-man ------------------------------------------
+#
+# The triac stops firing if the board hears nothing for ~300 ms. That is what
+# makes a stalled board safe, and it only works if the host keeps talking.
+
+
+@pytest.mark.asyncio
+async def test_a_running_pump_is_re_asserted_while_it_runs() -> None:
+    harness = Harness()
+    await harness.controller.manual_power(40)
+    before = len(harness.link.commands)
+
+    await harness.advance(1.0)
+
+    beats = len(harness.link.commands) - before
+    # 1.0s at HEARTBEAT_S=0.2 -- allow for where the tick boundaries land.
+    assert 4 <= beats <= 6, beats
+    assert set(harness.link.commands[before:]) == {40}
+
+
+@pytest.mark.asyncio
+async def test_an_idle_pump_is_never_re_asserted() -> None:
+    # A heartbeat for a stopped pump would be a command to start one.
+    harness = Harness()
+    await harness.advance(1.0)
+    assert harness.link.commands == []
+
+
+@pytest.mark.asyncio
+async def test_the_heartbeat_is_not_counted_as_a_command() -> None:
+    # commands_sent answers "did my instruction leave the host"; filling it with
+    # heartbeats would make it useless for that.
+    harness = Harness()
+    await harness.controller.manual_power(40)
+    await harness.advance(1.0)
+
+    assert harness.controller.snapshot()["commands"]["sent"] == 1
+
+
+@pytest.mark.asyncio
+async def test_the_heartbeat_stops_when_a_cut_out_stops_the_pump() -> None:
+    harness = Harness()
+    await harness.controller.manual_power(40)
+    # The real way this happens: the sensor goes quiet while the pump runs.
+    harness.feed_pressure = False
+    await harness.advance(1.5)
+    sent_at_fault = len(harness.link.commands)
+
+    await harness.advance(1.0)
+
+    assert harness.controller.state is BwsState.FAULT
+    # The 0 that stopped it is the last thing the board hears.
+    assert harness.link.commands[-1] == 0
+    assert len(harness.link.commands) == sent_at_fault
+
+
+@pytest.mark.asyncio
+async def test_a_dead_link_does_not_turn_a_heartbeat_into_a_fault() -> None:
+    harness = Harness()
+    await harness.controller.manual_power(40)
+    harness.link.fail = True
+
+    await harness.advance(1.0)       # must not raise
+
+    assert harness.controller.state is BwsState.MANUAL

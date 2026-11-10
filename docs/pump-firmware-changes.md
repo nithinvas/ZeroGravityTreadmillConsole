@@ -1,0 +1,236 @@
+# Pump firmware: what changed, and why
+
+Four changes to `firmware/testing/ads131_new`, plus one on the console side that
+the first of them depends on. Written on 10 November 2026 from rig measurements,
+not from reading alone — every claim below has a number behind it.
+
+Nothing here has been flashed or tested on hardware. It needs review before it
+goes on a board, and the first run should be a weighted dummy.
+
+## What was wrong
+
+Three symptoms, all traced to the same place:
+
+1. **The pump ran for 2–3 seconds after the board stopped sending data**, and ran
+   indefinitely when the board did not recover.
+2. **Pressure readings stopped permanently** and needed the USB lead pulled.
+3. **4–5% of ADC samples lost**, 2,121 USB timeouts, 11 link reconnects.
+
+### The pump could not be switched off
+
+The triac fires from `EXTI15_8_IRQHandler`, which runs whatever the main loop is
+doing. `g_triac_enabled` could only be changed by `Triac_ApplyPower()`, reachable
+only from `Triac_Poll()` in the main loop. And `Triac_RequestPower()` had exactly
+one caller — the host packet dispatcher.
+
+So there was no path at all by which the board stopped the pump on its own:
+`link_deactivate()` does not touch the triac, there was no watchdog, and there is
+no over-pressure cut-out. The one thing still running when the main loop stalled
+was the thing that fires the pump.
+
+The 2–3 seconds measured on the rig is one second for the host to notice the
+silence plus one to two for the board to become able to listen.
+
+### A failed sensor read cost a second of main-loop time
+
+`BMP280_I2C_TIMEOUT` was `200000` **spin iterations**, each costing five flag
+reads plus an `I2C_CheckEvent` — roughly 125 ms. A single read waits several
+times in sequence, so one failed read blocked the loop for about a second. That
+loop also drains the ADC and services USB, which is the whole explanation for
+symptom 3.
+
+### A failure was permanent
+
+On failure `bmp280_sensor_poll()` simply returned. `bmp280_sensor_ready` stayed
+`true`, `bmp280_sensor_init()` was never called again, and nothing could clear a
+latched `BUSY` or free a slave holding SDA low. The board had two states:
+working, and silent until power was removed.
+
+Measured escalation: gaps of 850 ms, then 1,150 ms, then 17,850 ms, then never.
+One of those blackouts happened with the pump at 0%, so the bus is marginal on
+its own — mains switching makes it worse but did not cause it.
+
+### Not the pin configuration
+
+An earlier draft claimed the I²C pins were wrong (`GPIO_Mode_AF_PP` where I²C
+needs open-drain). **That was wrong.** WCH's own CH32X035 example uses `AF_PP`
+and says in its header that *"during the I2C communication process, the pins are
+open drain outputs"* — the peripheral drives them open-drain once the alternate
+function is engaged. `AF_PP` is correct. Leave it alone.
+
+For comparison: every wait in that WCH example is an unbounded `while(...)` with
+no error checking, so this driver was already better than the reference. Do not
+regress it toward the example.
+
+## Change 1 — a dead-man switch in the zero-cross ISR
+
+`firmware/Triac/src/Triac.c`, `firmware/Triac/inc/Triac.h`
+
+The cut-out has to live in the same interrupt as the firing, because that is the
+only code guaranteed to still be running. It counts mains half-cycles, which is
+what the ISR already gets — 100 a second at 50 Hz.
+
+```c
+#define TRIAC_DEADMAN_HALFCYCLES   30   /* 300 ms at 50 Hz, 250 ms at 60 Hz */
+
+static volatile uint8_t  g_deadman = 0;
+
+void Triac_Keepalive(void)
+{
+    g_deadman = TRIAC_DEADMAN_HALFCYCLES;
+}
+```
+
+`Triac_RequestPower()` now calls `Triac_Keepalive()`. In the ISR:
+
+```c
+if (g_triac_enabled)
+{
+    if (g_deadman == 0)
+    {
+        g_triac_enabled = 0;        /* stop firing */
+    }
+    else
+    {
+        uint16_t d = g_delay_us;
+        g_deadman--;
+        /* ...fire as before... */
+    }
+}
+```
+
+Expiry stops the pump but does **not** re-arm it. Only a fresh
+`TRIAC_SET_POWER` can, through `Triac_Poll()` — a keepalive is not consent.
+
+`SysTick` was not usable for this: `SYSTICK_Init_Config(UINT64_MAX)` makes it a
+free-running timebase for `get_time_ms()`, not a periodic tick.
+
+**This supersedes firmware request 1 for the stall case.** Cutting the triac in
+`link_deactivate()` is still worth doing, but it would not have helped here —
+`link_deactivate()` is itself reached from the main loop.
+
+## Change 2 — any host packet counts as contact
+
+`firmware/logic/src/application.c`
+
+At the top of the dispatcher loop:
+
+```c
+Triac_Keepalive();
+```
+
+Refreshed on *any* packet, not only `TRIAC_SET_POWER`. The host has no reason to
+resend a power it has not changed, and a pump that stopped every 300 ms unless
+re-asked would be useless. A packet arriving also proves the main loop is running
+to hear it, which is the other precondition.
+
+## Change 3 — bound the I²C wait
+
+`firmware/bmp280/inc/bmp280.h`
+
+```c
+#define BMP280_I2C_TIMEOUT    2000UL      /* was 200000UL */
+```
+
+A byte at 100 kHz takes about 90 µs and a whole read about 700 µs, so 2000
+iterations (~1–2 ms) is still far more than any single event needs. This is the
+change that stops a sensor glitch starving USB and the ADC.
+
+## Change 4 — recover a stuck bus instead of dying on it
+
+`firmware/bmp280/src/bmp280_sensor.c`
+
+Five consecutive failures (about 250 ms at one read per 50 ms) trigger recovery.
+The host only notices a gap after a second, so this has room to work without the
+console ever being told.
+
+```c
+static void bmp280_bus_recover(void)
+{
+    I2C_Cmd(I2C1, DISABLE);
+    I2C_DeInit(I2C1);
+
+    /* SCL as a plain output to clock by hand; SDA released so the sensor can
+       drive it and we can see it let go. */
+    /* ...GPIO_Mode_Out_PP on PC19, GPIO_Mode_IPU on PC18... */
+
+    for (i = 0U; i < 9U; i++)
+    {
+        GPIO_WriteBit(GPIOC, GPIO_Pin_19, Bit_SET);
+        Delay_Us(5);
+        GPIO_WriteBit(GPIOC, GPIO_Pin_19, Bit_RESET);
+        Delay_Us(5);
+    }
+
+    (void)bmp280_sensor_init();   /* restores AF mode and reconfigures */
+}
+```
+
+Nine clocks with SDA released walks a stalled slave to the end of whatever byte
+it thought it was sending, and it lets go. That is the one repair the I²C
+peripheral cannot do for us, because it will not drive SCL while it believes the
+bus is busy.
+
+`consecutive_failures` is reset on every success.
+
+## Change 5 — enable the IWDG
+
+`firmware/main/src/main.c`
+
+500 ms, reloaded at the top of the main loop. Only safe now that change 3 bounds
+the worst loop pass to a millisecond or so; with the old timeout the board would
+have reset in normal use.
+
+A reset also stops the pump, since `g_triac_enabled` is statically zero at boot
+and nothing re-arms it without a host command. That makes the watchdog the
+recovery for any hang the dead-man cannot see.
+
+## Change 6 — the console heartbeat (already deployed)
+
+`backend/treadmill/bws/controller.py`
+
+Change 1 needs something to keep speaking. The control loop already ticks every
+100 ms, so it re-asserts the current power every 200 ms while the pump runs:
+
+```python
+HEARTBEAT_S = 0.2
+```
+
+Three properties worth keeping:
+
+- **Only while the pump is running.** A heartbeat for an idle pump would be a
+  command to start one.
+- **Not routed through `_command`.** It asserts a decision already made, so it
+  must not bump `commands_sent` or revive a pump something has cut out.
+- **After the cut-outs, never before.** The tick that decides to stop must not
+  spend one last beat re-asserting the power it is stopping.
+
+Covered by five tests in `backend/tests/test_bws.py`.
+
+## Order to apply, and what each one buys
+
+| | Change | Effect |
+|---|---|---|
+| 1 | Dead-man + keepalive (+ console heartbeat) | 2–3 s pump bursts become 300 ms; a permanent wedge means the pump is **off** |
+| 2 | `BMP280_I2C_TIMEOUT` → 2000 | Ends the dropped samples, USB timeouts and link reconnects |
+| 3 | Failure count + bus recovery | Ends the replugging; a glitch costs one reading, not a session |
+| 4 | IWDG | Backstop for anything the above misses |
+
+Changes 1 and 2 are the ones that matter for safety and for getting a
+calibration through. 3 is what stops you walking to the machine.
+
+## Still open, not addressed here
+
+- **`TRIAC_SET_POWER` is never acknowledged.** The console cannot tell a pump
+  that ignored an order from one that never received it, except by watching the
+  pressure. Request 10: either an ack, or the current triac percentage in an
+  existing outbound packet — the second is better, because it also catches a
+  triac still firing after a reset.
+- **No firmware pressure ceiling.** Request 2, unchanged.
+- **Check for pull-up resistors on SDA/SCL** (4.7 kΩ). Not implicated now that
+  `AF_PP` is cleared, but a marginal bus has to come from somewhere, and the
+  measured escalation says this one is marginal.
+- **Whether the board also browns out** when the pump switches. A reset ends a
+  pump burst just as an unstalled loop does, and both produce a USB disconnect
+  followed by re-enumeration a second or two later. Note the time of the next
+  burst and compare against `dmesg` and the link segment number.
