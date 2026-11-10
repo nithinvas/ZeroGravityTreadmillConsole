@@ -28,3 +28,4 @@ test data/
 *.tmraw.sha256
 
 .DS_Store
+handover/
