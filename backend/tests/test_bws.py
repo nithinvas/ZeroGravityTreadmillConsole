@@ -232,7 +232,7 @@ def test_a_full_sweep_records_ordered_points_and_fits():
     assert offloads == sorted(offloads)
     assert len(run.points) == len(run.targets) + 1, "the baseline is a point too"
     assert run.points[0].offload_percent == pytest.approx(0.0, abs=0.5)
-    assert run.points[-1].offload_percent >= 75.0
+    assert run.points[-1].offload_percent >= 65.0      # top target is 70%
     mapping = fit_mapping(run.points, run.baseline_kg, run.ambient_psi)
     assert mapping.quality.ok, mapping.quality.problem
 

@@ -32,7 +32,19 @@ from treadmill.bws.mapping import OffloadPoint
 
 #: Where the rungs go. The top one must be at or above the highest offload
 #: anybody will ask for in the session, because the line is never extrapolated.
-DEFAULT_POINTS: tuple[float, ...] = (30.0, 55.0, 80.0)
+#: Where the sweep stops on the way up.
+#:
+#: The top one was 80%, lowered to 70% on 10 November 2026 after watching it on
+#: the rig. Not because 80% is out of reach -- the chamber got to 81.5% offload
+#: at 0.4773 psi, so the pump has the pressure for it. It is that nothing holds
+#: still up there. At 80% offload barely 15 kg of a 75 kg patient is left on the
+#: deck, so the same few hundred grams of sway and sensor noise that pass
+#: unnoticed at 30% become a large share of what is being measured, and the
+#: readings swung between 70% and 81% while the triac sat at full power. The
+#: point could never settle inside its band.
+#:
+#: 70% leaves about 22 kg on the deck, which is enough to measure against.
+DEFAULT_POINTS: tuple[float, ...] = (30.0, 55.0, 70.0)
 
 #: Offload aimed at while the shorts are seating, as a fraction.
 SEAT_OFFLOAD = 0.50
