@@ -65,11 +65,19 @@ SEAT_TOLERANCE = 0.03
 #: Slower here means the slack fills at a lower power, which means less air in
 #: flight at the moment the shorts tighten.
 SLACK_RAMP_PER_S = 1.5
-#: The shorts are taut once the chamber holds this much -- the pressure sensor
-#: sees it about a second before the deck does.
-SEATED_PSI = 0.04
-#: ...or once the deck has started to unload, whichever comes first.
-SEATED_LIFT = 0.05
+#: The shorts are taut once the chamber holds this much above this run's tare.
+#:
+#: Judged on pressure alone. The first live run of this seat, on 14 November
+#: 2026, also accepted "the deck reads 5% light" -- and the deck had drifted
+#: four kilograms on its own with no air in the chamber at all (0.0047 psi).
+#: Seat handed over to the PI while the shorts were still slack; the PI pushed
+#: through the slack to 58% power and was holding it when the shorts went taut,
+#: and the subject reached 87% offload. Pressure cannot drift like that without
+#: air, and the sensor sees it about a second before the deck does.
+#:
+#: Relative to the tare because the gauge read 0.0045 psi at rest that day: the
+#: console's tare had aged forty minutes. 0.02 psi above is about 3% of lift.
+SEATED_PSI = 0.02
 #: Rough power to hold an offload on the two-pump rig, from the fitted model:
 #: about two points of offload per point of power, above a 2% stall. Only used
 #: to pick a safe restart power, never to hold anything.
@@ -378,7 +386,7 @@ class CalibrationRun:
             lifted = 1.0 - (obs.deck_kg / self.baseline_kg if self.baseline_kg else 1.0)
 
             if not self._slack_done:
-                if obs.gauge_psi < SEATED_PSI and lifted < SEATED_LIFT:
+                if obs.gauge_psi - self.ambient_psi < SEATED_PSI:
                     return self._ramp_slack(now)
                 # Taut. Drop to a safe power whatever the ramp had reached --
                 # that figure was set by the slack, not by the chamber.
@@ -408,7 +416,9 @@ class CalibrationRun:
                     "The chamber did not empty. It may be sealed shut, or the leak path "
                     "is blocked -- release it by hand before trying again."
                 )
-            if obs.gauge_psi <= SETTLED_PSI:
+            # Relative to this run's tare, like every pressure threshold here: an
+            # aged console tare leaves the resting gauge a few thousandths off.
+            if obs.gauge_psi - self.ambient_psi <= SETTLED_PSI:
                 self._enter(CalPhase.BASELINE, now,
                             "Stand still. Measuring your full weight.")
             return Action(power_percent=0)
@@ -422,7 +432,7 @@ class CalibrationRun:
                     "measure. Have the patient stand square with both feet on the "
                     "deck and their hands off the rails, then start again.")
             self._pressures = [(t, g) for t, g in self._pressures if now - t <= HOLD_S]
-            self._pressures.append((now, obs.gauge_psi))
+            self._pressures.append((now, obs.gauge_psi - self.ambient_psi))
             emptied = (sum(g for _, g in self._pressures) / len(self._pressures)
                        <= BASELINE_MAX_PSI)
             still = self._deck_held_still(now, obs.deck_kg)

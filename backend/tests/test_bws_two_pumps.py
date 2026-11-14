@@ -36,11 +36,17 @@ TODAYS_SLACK = 4.5
 
 class TwoPumpRig:
     def __init__(self, body_kg: float = 75.0, slack: float = 0.0,
-                 gain_scale: float = 1.0) -> None:
+                 gain_scale: float = 1.0, deck_drift_kg: float = 0.0,
+                 tare_offset_psi: float = 0.0) -> None:
         self.chamber = ChamberModel(params=ChamberParams.two_pumps(
             slack_psi_s=slack, gain_scale=gain_scale))
         self.body_kg = body_kg
         self.now = 0.0
+        #: The deck going light with no air in the chamber, over the first
+        #: fifteen seconds -- what happened at the start of the first live seat.
+        self.deck_drift_kg = deck_drift_kg
+        #: The gauge's resting reading when the console's tare has aged.
+        self.tare_offset_psi = tare_offset_psi
         self._deck: deque[float] = deque(maxlen=int(round(DECK_WINDOW_S / PLANT_DT)))
         #: Highest true offload, by phase, for judging overshoot.
         self.peak: dict[str, float] = {}
@@ -58,7 +64,8 @@ class TwoPumpRig:
     def observe(self) -> Observation:
         return Observation(
             now_s=self.now,
-            gauge_psi=self.chamber.sensor_psi() - self.chamber.params.ambient_psi,
+            gauge_psi=(self.chamber.sensor_psi() - self.chamber.params.ambient_psi
+                       + self.tare_offset_psi),
             deck_kg=self.deck_kg,
             deck_stable=False,          # as on the real deck: never quiet enough
             pressure_fresh=True,
@@ -72,7 +79,9 @@ class TwoPumpRig:
                 self.chamber.set_power(action.power_percent)
             for _ in range(steps):
                 self.chamber.advance(PLANT_DT)
-                self._deck.append(self.body_kg * (1.0 - self.chamber.offload_fraction()))
+                drift = self.deck_drift_kg * min(1.0, self.now / 15.0)
+                self._deck.append(self.body_kg * (1.0 - self.chamber.offload_fraction())
+                                  - drift)
             self.now += TICK_S
             key = str(run.phase)
             if run.phase is CalPhase.HOLD and run.target_percent is not None:
@@ -264,3 +273,16 @@ def test_higher_offloads_hold_too(target: float) -> None:
     trace = _held(target=target)
     last = trace[-50:]
     assert all(abs(x - target) <= 3.0 for x in last), f"{min(last):.1f}..{max(last):.1f}"
+
+
+
+def test_a_deck_that_drifts_light_does_not_end_seat_early() -> None:
+    # The first live seat on 14 November: the deck read 5% light with no air in
+    # the chamber at all, seat handed over to the PI while the shorts were still
+    # slack, and the subject reached 87% offload. Reproduced here -- 4 kg of
+    # drift, today's slack, and the aged tare's 0.0045 psi resting offset.
+    rig = TwoPumpRig(slack=TODAYS_SLACK, deck_drift_kg=4.0, tare_offset_psi=0.0045)
+    run = rig.run(CalibrationRun())
+
+    assert rig.peak["seat"] < 60.0, rig.peak
+    assert run.phase is CalPhase.DONE, run.error
