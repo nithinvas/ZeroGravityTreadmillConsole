@@ -212,7 +212,7 @@ def test_the_baseline_is_taken_with_the_chamber_actually_empty() -> None:
 
 
 def _held(gain_scale: float = 1.0, target: float = 30.0, hint_scale: float = 1.0,
-          seconds: float = 60.0) -> list[float]:
+          seconds: float = 60.0, slack: float = 0.0) -> list[float]:
     import asyncio
     import math
 
@@ -222,7 +222,7 @@ def _held(gain_scale: float = 1.0, target: float = 30.0, hint_scale: float = 1.0
 
     async def go() -> list[float]:
         h = Harness(body_kg=75.0)
-        params = ChamberParams.two_pumps(gain_scale=gain_scale)
+        params = ChamberParams.two_pumps(gain_scale=gain_scale, slack_psi_s=slack)
         h.chamber = ChamberModel(params=params)
         h.link.chamber = h.chamber
         real = h.chamber.sensor_psi
@@ -274,6 +274,17 @@ def test_higher_offloads_hold_too(target: float) -> None:
     last = trace[-50:]
     assert all(abs(x - target) <= 3.0 for x in last), f"{min(last):.1f}..{max(last):.1f}"
 
+
+@pytest.mark.parametrize("target", [30.0, 40.0, 55.0])
+def test_a_hold_from_an_empty_chamber_does_not_overshoot(target: float) -> None:
+    # 14 November, 16:21: a hold started on an empty chamber with the shorts
+    # gone slack again. Nothing pressurised while the slack filled, so the PI
+    # saw the full error for five seconds, climbed from 18% to 35% power, and
+    # the subject went to 59% offload -- far past what was asked.
+    trace = _held(target=target, slack=TODAYS_SLACK, seconds=90.0)
+    assert max(trace) <= target + 3.5, f"peaked at {max(trace):.1f}%"
+    assert all(abs(x - target) <= 3.0 for x in trace[-40:]), \
+        f"{min(trace[-40:]):.1f}..{max(trace[-40:]):.1f}"
 
 
 def test_a_deck_that_drifts_light_does_not_end_seat_early() -> None:

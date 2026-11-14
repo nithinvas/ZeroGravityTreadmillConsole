@@ -70,6 +70,14 @@ SETTLE_DWELL_S = 3.0
 #: the last sample -- otherwise a perfectly held offload never reports itself
 #: as held. Stepping still uses the live reading, because that has to be quick.
 MEAN_WEIGHT = 0.12
+#: Below this (gauge, from tare) the shorts are slack: air goes into taking
+#: them up, not into lifting anyone, so the pressure error says nothing about
+#: how much power is needed. The calibration's seat uses the same figure.
+SLACK_PSI = 0.02
+#: While slack, power creeps up from the start at this rate instead of the PI
+#: chasing an error that cannot move -- and never past this multiple of it.
+SLACK_RAMP_PER_S = 1.5
+SLACK_MAX_FACTOR = 1.6
 
 
 @dataclass
@@ -89,8 +97,13 @@ class PressureHold:
 
     _pi: PI = field(default_factory=PI)
     _last_s: float | None = None
+    #: Whether the shorts have taken up their slack since this hold began.
+    taut: bool = False
+    _start_power: int = 0
+    _slack_since_s: float | None = None
 
     def __post_init__(self) -> None:
+        self._start_power = self.power
         self._pi = PI(kc=HOLD_KC, ti_s=HOLD_TI_S, rise_per_s=HOLD_RISE_PER_S,
                       out_max=float(self.ceiling))
         self._pi.reset(float(self.power))
@@ -127,6 +140,11 @@ class PressureHold:
         dt = 0.0 if self._last_s is None else min(MAX_DT_S, max(0.0, now_s - self._last_s))
         self._last_s = now_s
 
+        if not self.taut:
+            slack = self._take_up_slack(gauge_psi, now_s)
+            if slack is not None or not self.taut:
+                return slack
+
         if abs(error) <= band:
             # The plant holds itself here. Fiddling with a one-sided actuator
             # against an unmeasured leak is how this becomes a slow oscillation.
@@ -150,3 +168,30 @@ class PressureHold:
             return None
         self.power = new
         return new
+
+    def _take_up_slack(self, gauge_psi: float, now_s: float) -> int | None:
+        """Fill the shorts gently; hand over to the PI once there is pressure.
+
+        On 14 November a hold started on an empty chamber: nothing pressurised
+        for five seconds while the shorts filled, the PI read that as the
+        whole error, climbed from 18% to 35%, and the subject went to 59%
+        offload. Here the power only creeps while slack, and the moment the
+        chamber answers it drops back to the calibrated start and the PI takes
+        over from underneath -- what the calibration's own seat does.
+        """
+        if gauge_psi >= SLACK_PSI:
+            self.taut = True
+            self._pi.reset(float(self._start_power))
+            if self.power == self._start_power:
+                return None
+            self.power = min(self.ceiling, self._start_power)
+            return self.power
+        if self._slack_since_s is None:
+            self._slack_since_s = now_s
+        cap = max(self._start_power, int(SLACK_MAX_FACTOR * self._start_power))
+        want = min(self.ceiling, cap, int(self._start_power
+                                          + SLACK_RAMP_PER_S * (now_s - self._slack_since_s)))
+        if want == self.power:
+            return None
+        self.power = want
+        return want
