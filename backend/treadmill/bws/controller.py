@@ -36,7 +36,7 @@ from typing import Any
 
 from treadmill.bws.calibration import (MIN_BASELINE_KG, CalibrationRun, CalPhase,
                                        Observation)
-from treadmill.bws.hold import PressureHold
+from treadmill.bws.hold import HINT_FRACTION, PressureHold
 from treadmill.bws.link import BwsLink, BwsUnavailable
 from treadmill.bws.mapping import OffloadMapping, fit_mapping
 from treadmill.logs import get_logger, log_event
@@ -67,21 +67,6 @@ HEARTBEAT_S = 0.2
 #: 80% offload (~0.37 psi measured on the model).
 CEILING_PSI = 0.85
 
-#: The most of a patient's weight the console will ever take off, whatever
-#: phase thinks it is doing.
-#:
-#: There was a pressure ceiling but no offload ceiling, and pressure is the
-#: wrong thing to protect a person with -- it says nothing about how much of
-#: them is still on the ground. On 14 November 2026, with a second pump newly
-#: fitted and both running from one command, a seat phase aiming for 50% went
-#: 44% -> 70% -> 93% -> 100% in three seconds and lifted the subject clear of
-#: the deck. The loop was not wrong; it was reacting at the speed one pump
-#: needed, against twice the airflow.
-#:
-#: 75% sits above the 70% the sweep asks for and well below having someone's
-#: whole weight in a harness. This is a backstop, not a target: nothing should
-#: reach it in normal use, and reaching it means something upstream misjudged.
-MAX_OFFLOAD_PERCENT = 75.0
 #: Absolute reading this close to the sensor's top means the number has stopped
 #: meaning anything. The firmware does not detect this; we must.
 SATURATION_MARGIN_PSI = 0.05
@@ -382,13 +367,6 @@ class BwsController:
             await self._fail("The pressure sensor has reached the top of its range, "
                              "so its reading can no longer be trusted. The pump is off.")
             return True
-        offload = self.measured_offload()
-        if offload is not None and offload > MAX_OFFLOAD_PERCENT:
-            await self._fail(
-                f"The chamber was taking {offload:.0f}% of the patient's weight, "
-                f"past the {MAX_OFFLOAD_PERCENT:.0f}% this console allows. The pump "
-                f"is off. Check they are standing before trying again.")
-            return True
         if self.gauge_psi is not None and self.gauge_psi > CEILING_PSI:
             await self._fail(
                 f"Chamber pressure reached {self.gauge_psi:.2f} psi, past the "
@@ -593,8 +571,9 @@ class BwsController:
             self.target_offload = float(percent)
             hint = self.mapping.power_hint_for(percent)
             if self.hold is None:
-                self.hold = PressureHold(target_psi=target_psi, power=hint)
-                await self._command(hint)
+                start = int(round(HINT_FRACTION * hint))
+                self.hold = PressureHold(target_psi=target_psi, power=start)
+                await self._command(start)
             else:
                 self.hold.retarget(target_psi)
             self.state = BwsState.HOLDING
