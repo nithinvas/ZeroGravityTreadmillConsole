@@ -66,6 +66,22 @@ HEARTBEAT_S = 0.2
 #: rising, so this sits well short of that and well above a 100 kg patient at
 #: 80% offload (~0.37 psi measured on the model).
 CEILING_PSI = 0.85
+
+#: The most of a patient's weight the console will ever take off, whatever
+#: phase thinks it is doing.
+#:
+#: There was a pressure ceiling but no offload ceiling, and pressure is the
+#: wrong thing to protect a person with -- it says nothing about how much of
+#: them is still on the ground. On 14 November 2026, with a second pump newly
+#: fitted and both running from one command, a seat phase aiming for 50% went
+#: 44% -> 70% -> 93% -> 100% in three seconds and lifted the subject clear of
+#: the deck. The loop was not wrong; it was reacting at the speed one pump
+#: needed, against twice the airflow.
+#:
+#: 75% sits above the 70% the sweep asks for and well below having someone's
+#: whole weight in a harness. This is a backstop, not a target: nothing should
+#: reach it in normal use, and reaching it means something upstream misjudged.
+MAX_OFFLOAD_PERCENT = 75.0
 #: Absolute reading this close to the sensor's top means the number has stopped
 #: meaning anything. The firmware does not detect this; we must.
 SATURATION_MARGIN_PSI = 0.05
@@ -142,6 +158,10 @@ class BwsController:
         self.commands_sent = 0
         self._last_beat_s: float | None = None
         self._paused_since_s: float | None = None
+        #: The standing weight when hand-driving began. Manual mode has no
+        #: calibration run, so without this the offload ceiling has nothing to
+        #: measure against -- which is exactly where it was needed most.
+        self._manual_reference_kg: float | None = None
         self._paused_total_s = 0.0
         self.target_offload: float | None = None
         self.mapping: OffloadMapping | None = None
@@ -173,11 +193,30 @@ class BwsController:
     def calibrated(self) -> bool:
         return self.mapping is not None and self.mapping.quality.ok
 
+    def measured_offload(self, reading: tuple[float, bool] | None = None) -> float | None:
+        """How much of the patient the chamber is currently carrying, in percent.
+
+        Available during SEAT as well as the sweep: SEAT sets a provisional
+        baseline from the standing weight before it starts inflating, which is
+        exactly what the safety ceiling needs to judge against.
+        """
+        if reading is None:
+            reading = self.deck_reader()
+        if reading is None:
+            return None
+        if self.state is BwsState.MANUAL:
+            # Never a leftover run's baseline: that belongs to whoever was on
+            # the deck last, and an aborted run leaves one behind.
+            base = self._manual_reference_kg
+        else:
+            base = self.run.baseline_kg if self.run is not None else None
+        if not base:
+            return None
+        return round(100.0 * (1.0 - reading[0] / base), 1)
+
     def snapshot(self) -> dict[str, Any]:
         reading = self.deck_reader()
-        offload_now: float | None = None
-        if self.run is not None and self.run.baseline_kg and reading is not None:
-            offload_now = round(100.0 * (1.0 - reading[0] / self.run.baseline_kg), 1)
+        offload_now = self.measured_offload(reading)
         return {
             "available": self.available,
             "state": self.state.value,
@@ -342,6 +381,13 @@ class BwsController:
         if self.saturated:
             await self._fail("The pressure sensor has reached the top of its range, "
                              "so its reading can no longer be trusted. The pump is off.")
+            return True
+        offload = self.measured_offload()
+        if offload is not None and offload > MAX_OFFLOAD_PERCENT:
+            await self._fail(
+                f"The chamber was taking {offload:.0f}% of the patient's weight, "
+                f"past the {MAX_OFFLOAD_PERCENT:.0f}% this console allows. The pump "
+                f"is off. Check they are standing before trying again.")
             return True
         if self.gauge_psi is not None and self.gauge_psi > CEILING_PSI:
             await self._fail(
@@ -595,10 +641,20 @@ class BwsController:
                                "by hand.")
             if self.state is BwsState.FAULT and percent > 0:
                 raise BwsError(f"Clear the fault first: {self.fault}")
+            if percent > 0 and self.state is not BwsState.MANUAL:
+                # Take the standing weight before any air goes in, so the
+                # offload ceiling has something to judge against. An empty deck
+                # gives no reference and no ceiling -- there is nobody to lift.
+                reading = self.deck_reader()
+                self._manual_reference_kg = (
+                    reading[0] if reading is not None
+                    and reading[0] >= MIN_BASELINE_KG else None)
             await self._command(int(percent))
             self.hold = None
             self.target_offload = None
             self.state = BwsState.MANUAL if percent > 0 else BwsState.IDLE
+            if percent == 0:
+                self._manual_reference_kg = None
             return self.snapshot()
 
     async def rearm(self) -> dict[str, Any]:

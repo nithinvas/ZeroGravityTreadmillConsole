@@ -448,7 +448,10 @@ async def test_holding_an_offload_without_a_calibration_is_refused():
 
 @pytest.mark.asyncio
 async def test_pressure_past_the_ceiling_cuts_the_pump_and_latches():
-    h = Harness()
+    # An empty deck, so there is no one to protect with the offload ceiling and
+    # the pressure ceiling is the only limit in play. With a person aboard, the
+    # offload ceiling now fires first -- that has its own tests below.
+    h = Harness(body_kg=10.0)
     await h.controller.tare()
     await h.advance(3.0)
     await h.controller.manual_power(100)
@@ -970,3 +973,79 @@ def test_a_real_patient_is_not_caught_by_the_guard() -> None:
     run = rig.run_sweep(CalibrationRun())
 
     assert run.phase is CalPhase.DONE, run.error
+
+
+
+# ---- the offload ceiling ----------------------------------------------------
+#
+# 14 November 2026, with a second pump fitted and both running from one
+# command: a seat phase aiming for 50% reached 100% offload in three seconds,
+# and manual driving held at 46% reached 85.7%. There was a pressure ceiling but
+# no offload ceiling, and offload is what the person on the deck experiences.
+
+
+@pytest.mark.asyncio
+async def test_manual_driving_on_a_fresh_console_is_still_capped() -> None:
+    # The gap found while writing this: the ceiling first measured against a
+    # calibration run's baseline, so hand-driving after a fresh boot -- no run
+    # ever made -- had no ceiling at all.
+    h = Harness()
+    await h.advance(1.0)
+    await h.controller.tare()
+    await h.advance(3.0)
+    assert h.controller.run is None
+
+    await h.controller.manual_power(100)
+    await h.advance(4.0)
+
+    assert h.controller.state is BwsState.FAULT
+    assert h.controller.power == 0
+    assert "75%" in h.controller.fault
+
+
+@pytest.mark.asyncio
+async def test_manual_driving_ignores_a_baseline_left_by_an_earlier_run() -> None:
+    # An aborted run leaves its baseline behind, and it belongs to whoever stood
+    # there last. Measured against a stale 30 kg, a 100 kg patient at 76%
+    # offload reads as 20% and the ceiling never trips.
+    h = Harness()
+    await h.advance(1.0)
+    await h.controller.tare()
+    await h.advance(3.0)
+    h.controller.run = CalibrationRun()
+    h.controller.run.baseline_kg = 30.0
+
+    await h.controller.manual_power(100)
+    await h.advance(4.0)
+
+    assert h.controller.state is BwsState.FAULT
+    assert "75%" in h.controller.fault
+
+
+@pytest.mark.asyncio
+async def test_an_empty_deck_can_still_be_driven_by_hand() -> None:
+    # Bench work with nobody aboard is legitimate, and there is no one to lift.
+    h = Harness(body_kg=5.0)
+    await h.advance(1.0)
+    await h.controller.tare()
+    await h.advance(3.0)
+
+    await h.controller.manual_power(30)
+    await h.advance(2.0)
+
+    assert h.controller.state is BwsState.MANUAL
+    assert h.controller.measured_offload() is None
+
+
+@pytest.mark.asyncio
+async def test_letting_go_of_the_pump_forgets_the_reference() -> None:
+    # The next person to stand there is not the last one.
+    h = Harness()
+    await h.advance(1.0)
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.manual_power(20)
+    assert h.controller._manual_reference_kg is not None
+
+    await h.controller.manual_power(0)
+    assert h.controller._manual_reference_kg is None
