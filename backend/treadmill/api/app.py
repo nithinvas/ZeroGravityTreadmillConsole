@@ -22,7 +22,7 @@ from treadmill.belt.controller import TreadmillError
 from treadmill.belt.ftms import SESSION_START_SPEED_KPH
 from treadmill.calibration import solver
 from treadmill.calibration.profile import CalibrationProfile, Method
-from treadmill.bws.controller import BwsError
+from treadmill.bws.controller import BwsError, BwsState
 from treadmill.bws.link import BwsUnavailable
 from treadmill.height.controller import HeightError
 from treadmill.logs import COMPONENTS, LIVE_BUFFER, get_logger, log_event, set_component_level
@@ -129,6 +129,9 @@ class CalibrateRequest(BaseModel):
     #: Where to stop and record on the way up. Three is the design; more is
     #: slower but tighter, and tomorrow's rig run is what decides.
     points: list[float] | None = Field(default=None, min_length=3, max_length=11)
+    #: Take a fresh tare first. The session wizard does; the service console,
+    #: which has its own Tare button, need not.
+    retare: bool = False
 
 
 class HeightRequest(BaseModel):
@@ -470,7 +473,8 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
     @app.post("/api/bws/calibrate")
     async def bws_calibrate(body: CalibrateRequest | None = None) -> dict[str, Any]:
         points = tuple(sorted(body.points)) if body and body.points else None
-        return await _bws(console.bws.start_calibration(points))
+        return await _bws(console.bws.start_calibration(
+            points, retare=bool(body and body.retare)))
 
     @app.post("/api/bws/calibrate/abort")
     async def bws_calibrate_abort() -> dict[str, Any]:
@@ -542,8 +546,12 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
             )
         fields = body.model_dump(exclude={"without_treadmill"})
         # Whether the balloon was actually driven is the console's own knowledge,
-        # not the screen's, so it is recorded here rather than sent up.
-        fields["bws_applied_by_machine"] = console.capabilities()["body_weight_support"]
+        # not the screen's, so it is recorded here rather than sent up -- and it
+        # means the pump is holding an offload now, not merely that one is fitted.
+        holding = console.bws.state is BwsState.HOLDING and console.bws.target_offload is not None
+        fields["bws_applied_by_machine"] = holding
+        if holding:
+            fields["bws_percent"] = console.bws.target_offload
         if controlled:
             # The belt is about to be started at its minimum, so that is the speed
             # the gait maths must use. Anything typed into the form would be a

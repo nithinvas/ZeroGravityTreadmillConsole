@@ -160,6 +160,9 @@ class BwsController:
         self._fresh_at: float | None = None
         self._tare_samples: list[float] = []
         self._tare_until = 0.0
+        #: A calibration waiting for a fresh tare to finish, and its targets
+        #: (an empty tuple meaning the defaults). None when nothing is waiting.
+        self._calibrate_after_tare: tuple[float, ...] | None = None
         self._pressure_seen = False
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -424,6 +427,7 @@ class BwsController:
         if len(samples) < 4:
             self.state = BwsState.IDLE
             self.prompt = ""
+            self._calibrate_after_tare = None
             self.fault = ("No pressure readings arrived, so the console cannot tell "
                           "what ambient pressure is. Check the board is connected.")
             return
@@ -431,6 +435,7 @@ class BwsController:
         if spread > TARE_MAX_SPREAD_PSI:
             self.state = BwsState.IDLE
             self.prompt = ""
+            self._calibrate_after_tare = None
             self.fault = (f"The pressure wandered by {spread:.3f} psi while taring. "
                           "Make sure the chamber is open and nobody is leaning on it, "
                           "then tare again.")
@@ -442,15 +447,29 @@ class BwsController:
         log_event(log, logging.INFO, "bws.tared",
                   f"Ambient pressure is {self.ambient_psi:.3f} psi absolute",
                   ambient_psi=round(self.ambient_psi, 4))
+        pending = self._calibrate_after_tare
+        self._calibrate_after_tare = None
+        if pending is not None:
+            self._begin_run(pending or None)
 
     # ---- calibration ------------------------------------------------------
 
-    async def start_calibration(self, points: tuple[float, ...] | None = None) -> dict[str, Any]:
+    async def start_calibration(self, points: tuple[float, ...] | None = None,
+                                retare: bool = False) -> dict[str, Any]:
+        """Starts a calibration. With `retare`, takes a fresh tare first.
+
+        The session wizard asks for the fresh tare: it is one button for the
+        operator, and a tare from this morning is not a tare for this patient --
+        absolute pressure moves with the weather, and every pressure in the
+        mapping is measured from this zero.
+        """
         async with self._lock:
             self._require_available()
             if self.state is BwsState.FAULT:
                 raise BwsError(f"Clear the fault first: {self.fault}")
-            if not self.tared:
+            if self.state is BwsState.TARING:
+                raise BwsError("Already measuring the room pressure; one moment.")
+            if not retare and not self.tared:
                 raise BwsError("Tare the pressure sensor before calibrating.")
             reading = self.deck_reader()
             if reading is None:
@@ -471,10 +490,26 @@ class BwsController:
             self.hold = None
             self.target_offload = None
             self.mapping = None
-            self.run = CalibrationRun(targets=points) if points else CalibrationRun()
-            self.state = BwsState.CALIBRATING
-            self.fault = ""
+            if retare:
+                self._calibrate_after_tare = tuple(points) if points else ()
+                self.ambient_psi = None
+                self.gauge_psi = None
+                self._tare_samples = []
+                self._tare_until = self._clock() + TARE_WINDOW_S
+                self.run = None
+                self.state = BwsState.TARING
+                self.fault = ""
+                self.prompt = ("Measuring the air pressure in the room before calibrating. "
+                               "Stand still; the pump is off.")
+                return self.snapshot()
+            self._begin_run(points)
             return self.snapshot()
+
+    def _begin_run(self, points: tuple[float, ...] | None) -> None:
+        """The pump is already off and the sensor tared."""
+        self.run = CalibrationRun(targets=points) if points else CalibrationRun()
+        self.state = BwsState.CALIBRATING
+        self.fault = ""
 
     async def _tick_calibration(self, now: float, reading: tuple[float, bool] | None) -> None:
         run = self.run
@@ -604,6 +639,9 @@ class BwsController:
             await self._command(0)
             if self.run is not None and self.run.phase is CalPhase.HOLD:
                 self.run.abort("Vented.")
+            # A calibration still waiting for its tare must not start later,
+            # out of nowhere, when some other tare finishes.
+            self._calibrate_after_tare = None
             self.hold = None
             self.target_offload = 0.0
             if self.state is not BwsState.FAULT:
@@ -651,12 +689,16 @@ class BwsController:
             return self.snapshot()
 
     async def begin_session(self) -> None:
+        """The session opens with whatever the wizard set up still running.
+
+        Calibration happens in the wizard's offload step, before the session
+        starts, and the chosen offload is already being held when the operator
+        presses Start -- so nothing here may touch the mapping or the hold.
+        Clearing them is end_session's job, which is what stops one patient's
+        calibration reaching the next.
+        """
         async with self._lock:
             self.trace = []
-            self.mapping = None
-            self.run = None
-            self.hold = None
-            self.target_offload = None
 
     async def end_session(self) -> None:
         """Called after the belt has stopped. Never before -- it is carrying them."""
@@ -665,6 +707,10 @@ class BwsController:
                 await self._command(0)
             self.hold = None
             self.target_offload = None
+            # A mapping belongs to one patient in one set of shorts.
+            self.mapping = None
+            self.run = None
+            self._calibrate_after_tare = None
             if self.state is not BwsState.FAULT:
                 self.state = BwsState.IDLE
 

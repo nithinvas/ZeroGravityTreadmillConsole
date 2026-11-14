@@ -75,7 +75,13 @@ export function SessionScreen({ snapshot, session, onFinished }: {
         <Metric label="Stride length" value={fmtNum(g.stride_length_m, 2)} unit="m" />
         <Metric label="Distance" value={fmtNum(session.distance_m, 1)} unit="m" />
         <Metric label="Walking" value={fmtDuration(session.walking_s)} unit="of session" />
-        <Metric label="Offloading" value={String(bws)} unit="% (set by hand)" tone="warn" />
+        {snapshot.bws?.state === "holding" ? (
+          <Metric label="Offloading"
+            value={snapshot.bws.measured_offload !== null ? fmtNum(snapshot.bws.measured_offload, 0) : String(bws)}
+            unit={`% measured · ${bws}% held by the machine`} tone="warn" />
+        ) : (
+          <Metric label="Offloading" value={String(bws)} unit="% (set by hand)" tone="warn" />
+        )}
       </div>
 
       {controlled && (

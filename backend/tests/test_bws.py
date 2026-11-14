@@ -985,3 +985,77 @@ async def test_letting_go_of_the_pump_forgets_the_reference() -> None:
 
     await h.controller.manual_power(0)
     assert h.controller._manual_reference_kg is None
+
+
+# ---- calibrating in the session wizard -------------------------------------
+#
+# The wizard's offload step calibrates for the patient on the deck, then holds
+# the offload the operator picks, and only then is the session started. So a
+# calibration has to survive the session starting, and must not outlive it.
+
+
+@pytest.mark.asyncio
+async def test_the_wizard_calibration_takes_a_fresh_tare_then_runs() -> None:
+    h = Harness()
+    await h.advance(1.0)
+    assert not h.controller.tared
+
+    await h.controller.start_calibration(retare=True)
+    assert h.controller.state is BwsState.TARING
+
+    await h.advance(3.0)
+    assert h.controller.tared
+    assert h.controller.state is BwsState.CALIBRATING
+
+
+@pytest.mark.asyncio
+async def test_a_tare_that_fails_does_not_start_a_calibration() -> None:
+    h = Harness()
+    await h.advance(1.0)
+    h.feed_pressure = False                     # nothing to tare against
+    await h.controller.start_calibration(retare=True)
+    await h.advance(5.0)
+
+    assert h.controller.state is BwsState.IDLE
+    assert h.controller.run is None
+    assert "pressure" in h.controller.fault.lower()
+
+
+@pytest.mark.asyncio
+async def test_starting_the_session_keeps_the_calibration_and_the_offload() -> None:
+    h = Harness()
+    await h.advance(1.0)
+    await h.controller.tare()
+    await h.advance(3.0)
+    lift = h.chamber.params.lift_psi_at_full_offload
+    mapping = fit_mapping([OffloadPoint(offload_percent=o, gauge_psi=o / 100 * lift,
+                                        power_percent=int(o), deck_kg=100 * (1 - o / 100),
+                                        at_s=0.0) for o in (0, 30, 55, 70)], 100.0, 0.0)
+    h.controller.mapping = mapping
+    await h.controller.set_offload(30.0)
+
+    await h.controller.begin_session()
+
+    assert h.controller.mapping is mapping
+    assert h.controller.state is BwsState.HOLDING
+    assert h.controller.target_offload == 30.0
+
+
+@pytest.mark.asyncio
+async def test_ending_the_session_forgets_the_calibration() -> None:
+    # One patient's calibration must never be used for the next.
+    h = Harness()
+    await h.advance(1.0)
+    await h.controller.tare()
+    await h.advance(3.0)
+    lift = h.chamber.params.lift_psi_at_full_offload
+    h.controller.mapping = fit_mapping([OffloadPoint(offload_percent=o, gauge_psi=o / 100 * lift,
+                                                     power_percent=int(o), deck_kg=100 * (1 - o / 100),
+                                                     at_s=0.0) for o in (0, 30, 55, 70)], 100.0, 0.0)
+    await h.controller.set_offload(30.0)
+
+    await h.controller.end_session()
+
+    assert h.controller.mapping is None
+    assert h.controller.power == 0
+    assert h.controller.state is BwsState.IDLE

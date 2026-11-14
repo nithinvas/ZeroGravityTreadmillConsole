@@ -301,8 +301,9 @@ class Console:
         session.treadmill = self.treadmill.snapshot()
         session.height_mm = self.height.target_mm
         self.height.session_active = True
-        # A mapping belongs to one patient in one set of shorts. Nothing from
-        # the last session may be carried into this one.
+        # The wizard calibrated and set the offload before Start was pressed, so
+        # the pump is already holding it. begin_session leaves that alone;
+        # end_session is what clears it, so nothing reaches the next patient.
         await self.bws.begin_session()
         if self.treadmill.can_control:
             try:

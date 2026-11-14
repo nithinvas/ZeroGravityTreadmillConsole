@@ -4,6 +4,7 @@ import { fmtNum } from "../format";
 import type { Snapshot } from "../types";
 import type { Patient } from "./HomeScreen";
 import type { Staff } from "./LockScreen";
+import { MachineOffload, offloadReady } from "./MachineOffload";
 import { Steps, TAIL_STEPS, TapNumber } from "./parts";
 
 const DIAGNOSES = [
@@ -125,6 +126,8 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [bws, setBws] = useState(0);
   const [wbLimit, setWbLimit] = useState("");
+  /** When this wizard's own calibration was started; only its line is used. */
+  const [calStartedAt, setCalStartedAt] = useState<number | null>(null);
 
   const heightCm = Number(form.height_cm) || 0;
   const targetMm = heightCm ? groinHeightMm(heightCm) : null;
@@ -160,6 +163,19 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
     }
   };
 
+  const cancel = async () => {
+    const st = snapshot.bws?.state;
+    if (caps.body_weight_support && st && st !== "idle" && st !== "unavailable") {
+      try {
+        if (st === "calibrating") await postJson("/api/bws/calibrate/abort", {});
+        await postJson("/api/bws/vent", {});
+      } catch {
+        // Leave nothing half-done: carry on out regardless.
+      }
+    }
+    onCancel();
+  };
+
   const head = (title: string, sub: string) => (
     <div className="prod-wizard-head">
       <div style={{ minWidth: 240 }}>
@@ -167,7 +183,7 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
         <p>{sub}</p>
       </div>
       <Steps current={at + 1} names={[...steps.map((s) => s.name), ...TAIL_STEPS]} />
-      <button className="prod-btn ghost" style={{ marginLeft: "auto" }} onClick={onCancel}>Cancel</button>
+      <button className="prod-btn ghost" style={{ marginLeft: "auto" }} onClick={() => void cancel()}>Cancel</button>
     </div>
   );
 
@@ -431,19 +447,26 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
     );
   }
 
-  // ---- 5. offload (mockup) ----------------------------------------------
+  // ---- 5. offload ---------------------------------------------------------
 
   if (step === "offload") {
     const bodyWeight = Number(form.weight_kg) || 0;
+    const ready = caps.body_weight_support
+      ? offloadReady(snapshot.bws, bws, calStartedAt)
+      : { ok: true, why: "" };
     return (
       <>
         {head(
           caps.body_weight_support ? "Body Weight Support" : "Offloading and Limits",
           caps.body_weight_support
-            ? "How much of the patient's weight the balloon carries"
+            ? "Calibrate, choose the offload, and let it settle"
             : "Recorded with the session; set the rig by hand",
         )}
         <div className="prod-wizard-body">
+          {caps.body_weight_support && (
+            <MachineOffload snapshot={snapshot} bws={bws} setBws={setBws}
+              calStartedAt={calStartedAt} setCalStartedAt={setCalStartedAt} />
+          )}
           {!caps.body_weight_support && (
             <div className="prod-error" style={{ background: "rgba(245,176,65,.08)", borderColor: "rgba(245,176,65,.4)", color: "var(--warn)" }}>
               This machine has no air pump, pressure sensor or balloon fitted, so the console
@@ -452,6 +475,7 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
               readings are right whatever drives the balloon.
             </div>
           )}
+          {!caps.body_weight_support && (
           <div className="prod-chips" style={{ gap: 14, marginTop: 20 }}>
             {BWS_PRESETS.map((p) => (
               <button key={p.pct} className={`prod-card${bws === p.pct ? "" : ""}`}
@@ -468,7 +492,8 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
               </button>
             ))}
           </div>
-          {bodyWeight > 0 && (
+          )}
+          {!caps.body_weight_support && bodyWeight > 0 && (
             <p className="muted" style={{ marginTop: 18 }}>
               At {bws}% support a {bodyWeight} kg patient would carry{" "}
               <strong style={{ color: "var(--fg)" }}>{fmtNum(bodyWeight * (1 - bws / 100), 1)} kg</strong>.
@@ -501,7 +526,10 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
         <div className="prod-wizard-foot">
           <button className="prod-btn" onClick={() => go(-1)}>← Back</button>
           <div className="grow" />
-          <button className="prod-btn primary big" onClick={() => go(1)}>Continue to verify →</button>
+          {!ready.ok && <span className="muted" style={{ marginRight: 12 }}>{ready.why}</span>}
+          <button className="prod-btn primary big" disabled={!ready.ok} onClick={() => go(1)}>
+            Continue to verify →
+          </button>
         </div>
       </>
     );
@@ -548,7 +576,13 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
             </div>
             <div>
               <dt>Offloading</dt>
-              <dd>{bws}% {caps.body_weight_support ? "(not applied)" : "(set by hand)"}</dd>
+              <dd>
+                {bws}%{" "}
+                {!caps.body_weight_support ? "(set by hand)"
+                  : snapshot.bws.state === "holding" && snapshot.bws.target_offload === bws
+                    ? "(held by the machine)"
+                    : bws === 0 ? "(pump off)" : "(not applied)"}
+              </dd>
             </div>
             <div><dt>Load cells</dt><dd>{snapshot.link.state}</dd></div>
             <div><dt>Treadmill</dt><dd>{snapshot.treadmill.connected ? "connected" : "not connected"}</dd></div>

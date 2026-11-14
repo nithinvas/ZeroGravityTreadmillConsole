@@ -86,3 +86,23 @@ def test_a_session_still_needs_the_load_cells_calibrated(tmp_path: Path) -> None
         refusal = c.post("/api/sessions", json={"patient_name": "Asha Rao",
                                                 "without_treadmill": True})
         assert refusal.status_code == 409
+
+
+def test_an_offload_the_pump_is_holding_is_recorded_as_the_machines(tmp_path: Path) -> None:
+    # The wizard calibrates and sets the offload before Start, so by the time
+    # the session opens the pump is already holding it. The record takes the
+    # console's own figure, not whatever the screen sent, and says so.
+    from treadmill.bws.controller import BwsState
+
+    con = console(tmp_path)
+    with TestClient(create_app(con)) as c:
+        calibrate(c)
+        con.bws.state = BwsState.HOLDING
+        con.bws.target_offload = 35.0
+        start = {"patient_name": "Asha Rao", "without_treadmill": True, "bws_percent": 20}
+        assert c.post("/api/sessions", json=start).status_code == 200
+        result = c.post("/api/sessions/current/stop", json={}).json()
+
+    details = result["meta"]["details"]
+    assert details["bws_applied_by_machine"] is True
+    assert details["bws_percent"] == 35.0
