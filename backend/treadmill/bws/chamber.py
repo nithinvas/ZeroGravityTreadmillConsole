@@ -55,6 +55,39 @@ class ChamberParams:
     noise_psi: float = 0.002
     #: How often the sensor actually takes a new measurement.
     sensor_period_s: float = 0.25
+    #: Seconds between commanding power and the air arriving. Zero keeps the
+    #: original model; the two-pump rig measured 0.8.
+    pump_delay_s: float = 0.0
+    #: "energy": inflow follows the conducted energy of each half-cycle, as
+    #: originally modelled. "linear": inflow is proportional to percent above
+    #: `stall_percent`, which is what the two-pump trace actually fitted best.
+    flow_shape: str = "energy"
+    stall_percent: float = 0.0
+    #: Air the shorts swallow before any pressure builds -- slack fabric being
+    #: pulled taut. Present on the first inflation of a session, gone once
+    #: seated. In psi-seconds of inflow. Zero keeps the original model.
+    slack_psi_s: float = 0.0
+
+    @classmethod
+    def two_pumps(cls, slack_psi_s: float = 0.0, gain_scale: float = 1.0) -> "ChamberParams":
+        """The rig as of 14 November 2026: two pumps on one triac command.
+
+        Fitted to that day's 10 Hz trace by simulating forward and matching the
+        measured pressure (handover/two-pump-control/identify.py), using the two
+        hold-phase stretches -- the seated chamber. RMS error 0.041 psi.
+
+        `gain_scale` stands in for person-to-person differences in seal and
+        fit, which move how much pressure a given power holds.
+        """
+        return cls(
+            full_flow_psi_per_s=0.744 * gain_scale,
+            leak_per_s=0.587,
+            lift_psi_at_full_offload=0.640,
+            pump_delay_s=0.8,
+            flow_shape="linear",
+            stall_percent=2.0,
+            slack_psi_s=slack_psi_s,
+        )
 
 
 @dataclass
@@ -70,10 +103,16 @@ class ChamberModel:
     #: Multiplies the leak, for simulating a seal that has come loose.
     leak_fault: float = 1.0
     _stuck: bool = False
+    #: Commands still on their way to the pumps: (time due, percent).
+    _in_flight: list = field(default_factory=list)
+    _clock_s: float = 0.0
+    _effective_percent: int = 0
+    _slack_left: float = 0.0
 
     def __post_init__(self) -> None:
         self._rng = random.Random(self.seed)
         self._reading_psi = self.params.ambient_psi
+        self._slack_left = self.params.slack_psi_s
 
     # ---- the pump ---------------------------------------------------------
 
@@ -95,8 +134,21 @@ class ChamberModel:
         a = math.pi * delay_us / half_cycle_us
         return (math.pi - a + math.sin(2 * a) / 2) / math.pi
 
+    def flow_fraction(self, percent: int) -> float:
+        """Inflow at `percent`, as a fraction of `full_flow_psi_per_s`."""
+        if self.params.flow_shape == "linear":
+            if percent <= 0:
+                return 0.0
+            return max(0.0, percent - self.params.stall_percent) / 100.0
+        return self.conducted_fraction(percent)
+
     def set_power(self, percent: int) -> None:
         self.power_percent = max(0, min(100, int(percent)))
+        if self.params.pump_delay_s <= 0:
+            self._effective_percent = self.power_percent
+        else:
+            self._in_flight.append((self._clock_s + self.params.pump_delay_s,
+                                    self.power_percent))
 
     # ---- time -------------------------------------------------------------
 
@@ -104,7 +156,15 @@ class ChamberModel:
         """Steps the chamber forward. One actuated term, one passive."""
         if dt <= 0:
             return
-        inflow = self.params.full_flow_psi_per_s * self.conducted_fraction(self.power_percent)
+        self._clock_s += dt
+        while self._in_flight and self._in_flight[0][0] <= self._clock_s:
+            self._effective_percent = self._in_flight.pop(0)[1]
+        inflow = self.params.full_flow_psi_per_s * self.flow_fraction(self._effective_percent)
+        if self._slack_left > 0 and inflow > 0:
+            # Slack fabric takes the air first; nothing pressurises until taut.
+            taken = min(self._slack_left, inflow * dt)
+            self._slack_left -= taken
+            inflow -= taken / dt
         leak = self.params.leak_per_s * self.leak_fault * self.gauge_psi
         self.gauge_psi = max(0.0, self.gauge_psi + (inflow - leak) * dt)
 

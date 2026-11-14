@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 from treadmill.bws.mapping import OffloadPoint
+from treadmill.bws.pid import PI
 
 #: Where the rungs go. The top one must be at or above the highest offload
 #: anybody will ask for in the session, because the line is never extrapolated.
@@ -48,6 +49,36 @@ DEFAULT_POINTS: tuple[float, ...] = (30.0, 55.0, 70.0)
 
 #: Offload aimed at while the shorts are seating, as a fraction.
 SEAT_OFFLOAD = 0.50
+#: Seat is done anywhere within this of its target. Its job is to pull the
+#: shorts taut, not to land on a number, and a PI approaching from below can
+#: take a long time to cross the last half-point.
+SEAT_TOLERANCE = 0.03
+
+#: Seat, first stage: how fast to add power while the shorts take up slack.
+#:
+#: Seat is two stages because of what happened on 14 November 2026. While the
+#: fabric is slack it swallows air and nothing pressurises; a controller that
+#: keeps adding power through that learns it needs 70-odd percent, then keeps
+#: it when the shorts go taut -- and the chamber, now sealed, takes the subject
+#: to 100% in three seconds. So: raise power gently until the chamber starts
+#: holding pressure, then drop to a known-safe power and let the PI take over.
+#: Slower here means the slack fills at a lower power, which means less air in
+#: flight at the moment the shorts tighten.
+SLACK_RAMP_PER_S = 1.5
+#: The shorts are taut once the chamber holds this much -- the pressure sensor
+#: sees it about a second before the deck does.
+SEATED_PSI = 0.04
+#: ...or once the deck has started to unload, whichever comes first.
+SEATED_LIFT = 0.05
+#: Rough power to hold an offload on the two-pump rig, from the fitted model:
+#: about two points of offload per point of power, above a 2% stall. Only used
+#: to pick a safe restart power, never to hold anything.
+NOMINAL_STALL_PERCENT = 2.0
+NOMINAL_POWER_PER_OFFLOAD = 0.5
+#: Restart below that estimate, so the PI approaches from underneath. A tight
+#: seal holds more pressure per point of power than nominal, and approaching
+#: from above is how feet leave the deck.
+RESTART_FRACTION = 0.7
 SEAT_HOLD_S = 3.0
 #: Pressure under this counts as back down after seating.
 SETTLED_PSI = 0.005
@@ -66,13 +97,13 @@ HOLD_S = 2.0
 #: offload actually reached, not the one asked for**. A line through
 #: (78.3%, 0.361 psi) is worth exactly as much as one through (80%, 0.364) --
 #: it is the pairing that has to be true, not the roundness of the number.
-MIN_BAND_KG = 3.0
-BAND_FRACTION_OF_BASELINE = 0.03
-#: One power step per two true sensor periods -- the sensor only updates ~4 Hz.
-STEP_INTERVAL_S = 0.5
-POWER_STEP = 2
-#: Within this of the target, step by one instead of two so it settles sooner.
-FINE_STEP_KG = 6.0
+#:
+#: Tightened from 3 kg / 3% on 14 November 2026. With the PI approaching from
+#: below, a wide band recorded the 30% point at 26.8% -- a true pairing, but
+#: visibly not "settled at 30%", and taken while still climbing. +-1.5 kg puts
+#: points within about a point and a half of their targets for ~15 s more.
+MIN_BAND_KG = 1.5
+BAND_FRACTION_OF_BASELINE = 0.02
 
 MAX_RETRIES_PER_POINT = 3
 POINT_TIMEOUT_S = 60.0
@@ -113,6 +144,20 @@ BASELINE_MAX_DRIFT_KG = 1.0
 #: Deliberately low. This is not a judgement about who may use the machine --
 #: it is the line below which the deck is obviously carrying no one.
 MIN_BASELINE_KG = 20.0
+
+#: The chamber must be this close to empty, averaged over the stillness
+#: window, before a standing weight counts as the full body weight.
+#:
+#: RELAX hands over at SETTLED_PSI, while the chamber still carries a little
+#: of the patient, and the deck's two-second mean still holds the tail of the
+#: deflation. In simulation that read the baseline 0.72% low, which shifts
+#: every offload figure after it -- in calibration and in every therapy hold --
+#: by about the same, and shows up in a linearity study as a false intercept.
+#: At 0.002 psi the bias is under 0.2% across seal variation, for two to four
+#: seconds more; 0.003 left it at 0.57%, and tighter bought nothing. Only a
+#: sensor that has drifted since the tare could keep it out of reach, and
+#: BASELINE_TIMEOUT_S catches that honestly.
+BASELINE_MAX_PSI = 0.002
 
 
 class CalPhase(StrEnum):
@@ -171,7 +216,23 @@ class CalibrationRun:
     _inside_since_s: float | None = None
     #: Recent (time, deck_kg) pairs, for judging the baseline on its own mean.
     _weights: list[tuple[float, float]] = field(default_factory=list)
+    #: Recent (time, gauge_psi), over the same window as `_weights`.
+    #:
+    #: The deck figure is a two-second rolling mean, so it describes the
+    #: chamber as it was about a second ago; the pressure is instantaneous. A
+    #: point recorded while the chamber is still moving would pair two
+    #: different moments -- in simulation, half a point to a point of offload
+    #: of skew, which is the size of effect a linearity study is looking for.
+    #: Averaging the pressure over the same window makes both describe the
+    #: same stretch of time.
+    _pressures: list[tuple[float, float]] = field(default_factory=list)
     _next_step_s: float = 0.0
+    #: The controller for seat and every point. One instance, carried across
+    #: targets so each starts from where the last one left the pumps.
+    _pi: PI = field(default_factory=PI)
+    _pi_last_s: float | None = None
+    #: Seat's first stage is over: the shorts are taut.
+    _slack_done: bool = False
     _ambient_total: float = 0.0
     _ambient_n: int = 0
 
@@ -245,6 +306,16 @@ class CalibrationRun:
         # The chamber has been emptying throughout, so the weights gathered
         # before the pause describe a deck that no longer exists.
         self._weights.clear()
+        self._pressures.clear()
+        if self._pi_last_s is not None:
+            self._pi_last_s += seconds
+        # The console stopped the pumps for the pause, so they are at zero
+        # whatever this run last asked for. Say so, or a controller that has not
+        # changed its mind would never send the command again. Restart below
+        # where it was -- the chamber has partly emptied, and approaching from
+        # underneath is the safe side.
+        self._pi.reset(RESTART_FRACTION * self._pi.output)
+        self.power = 0
 
     def _enter(self, phase: CalPhase, now: float, prompt: str) -> None:
         self.timings[str(self.phase)] = (
@@ -255,6 +326,11 @@ class CalibrationRun:
         # Weights from the phase just finished say nothing about this one, and
         # between a hold point and the next the deck moves on purpose.
         self._weights.clear()
+        self._pressures.clear()
+        if phase is CalPhase.HOLD:
+            # Carry on from the power the pumps are at; the integral absorbs it.
+            self._pi.reset(float(self.power))
+            self._pi_last_s = now
         self.prompt = prompt
 
     def step(self, obs: Observation) -> Action:
@@ -297,10 +373,23 @@ class CalibrationRun:
                 )
             # The baseline is not known yet, so seat against the weight we can
             # see falling rather than a percentage.
-            if self._inside_since_s is None and self.baseline_kg == 0.0:
+            if self.baseline_kg == 0.0:
                 self.baseline_kg = obs.deck_kg          # provisional, refined later
             lifted = 1.0 - (obs.deck_kg / self.baseline_kg if self.baseline_kg else 1.0)
-            if lifted >= SEAT_OFFLOAD:
+
+            if not self._slack_done:
+                if obs.gauge_psi < SEATED_PSI and lifted < SEATED_LIFT:
+                    return self._ramp_slack(now)
+                # Taut. Drop to a safe power whatever the ramp had reached --
+                # that figure was set by the slack, not by the chamber.
+                self._slack_done = True
+                restart = RESTART_FRACTION * (
+                    NOMINAL_STALL_PERCENT
+                    + NOMINAL_POWER_PER_OFFLOAD * SEAT_OFFLOAD * 100.0)
+                self._pi.reset(min(self._pi.output, restart))
+                self._pi_last_s = now
+
+            if lifted >= SEAT_OFFLOAD - SEAT_TOLERANCE:
                 if self._inside_since_s is None:
                     self._inside_since_s = now
                 if now - self._inside_since_s >= SEAT_HOLD_S:
@@ -308,8 +397,10 @@ class CalibrationRun:
                     self._enter(CalPhase.RELAX, now, "Letting the chamber back down.")
                     self.power = 0
                     return Action(power_percent=0, prompt=self.prompt)
-                return Action()
-            return self._raise(now)
+            else:
+                self._inside_since_s = None
+            changed = self._drive(now, SEAT_OFFLOAD * 100.0, lifted * 100.0)
+            return Action(power_percent=changed)
 
         if self.phase is CalPhase.RELAX:
             if in_phase > RELAX_TIMEOUT_S:
@@ -330,7 +421,15 @@ class CalibrationRun:
                     "The weight on the deck would not hold still long enough to "
                     "measure. Have the patient stand square with both feet on the "
                     "deck and their hands off the rails, then start again.")
-            if not self._deck_held_still(now, obs.deck_kg):
+            self._pressures = [(t, g) for t, g in self._pressures if now - t <= HOLD_S]
+            self._pressures.append((now, obs.gauge_psi))
+            emptied = (sum(g for _, g in self._pressures) / len(self._pressures)
+                       <= BASELINE_MAX_PSI)
+            still = self._deck_held_still(now, obs.deck_kg)
+            if not emptied:
+                self._inside_since_s = None
+                return Action(prompt="Letting the chamber finish emptying.")
+            if not still:
                 self._inside_since_s = None
                 return Action(prompt="Please stand still — measuring your full weight.")
             if self._inside_since_s is None:
@@ -364,13 +463,26 @@ class CalibrationRun:
         return (f"Taking {target:.0f}% off your weight. Stand still."
                 if target is not None else "")
 
-    def _raise(self, now: float) -> Action:
-        """One power step up, no faster than the sensor can keep up with."""
-        if now < self._next_step_s:
+    def _ramp_slack(self, now: float) -> Action:
+        """Seat's first stage: a slow, steady rise while the shorts take up slack."""
+        dt = 0.0 if self._pi_last_s is None else now - self._pi_last_s
+        self._pi_last_s = now
+        self._pi.output = min(100.0, self._pi.output + SLACK_RAMP_PER_S * dt)
+        new = int(round(self._pi.output))
+        if new == self.power:
             return Action()
-        self._next_step_s = now + STEP_INTERVAL_S
-        self.power = min(100, self.power + POWER_STEP)
-        return Action(power_percent=self.power)
+        self.power = new
+        return Action(power_percent=new)
+
+    def _drive(self, now: float, target_percent: float, measured_percent: float) -> int | None:
+        """One PI step towards an offload. Returns the new power if it changed."""
+        dt = 0.0 if self._pi_last_s is None else now - self._pi_last_s
+        self._pi_last_s = now
+        new = self._pi.update(target_percent, measured_percent, dt)
+        if new == self.power:
+            return None
+        self.power = new
+        return new
 
     def _deck_held_still(self, now: float, deck_kg: float) -> bool:
         """Has the deck's own average stopped moving?
@@ -402,15 +514,6 @@ class CalibrationRun:
         """How close counts as arrived. Never tighter than one power step."""
         return max(MIN_BAND_KG, BAND_FRACTION_OF_BASELINE * self.baseline_kg)
 
-    def _nudge(self, now: float, error_kg: float) -> Action:
-        """Heavier than wanted means not lifted enough, so give it more power."""
-        if now < self._next_step_s:
-            return Action()
-        self._next_step_s = now + STEP_INTERVAL_S
-        size = POWER_STEP if abs(error_kg) > FINE_STEP_KG else 1
-        self.power = max(0, min(100, self.power + (size if error_kg > 0 else -size)))
-        return Action(power_percent=self.power)
-
     def _hold(self, obs: Observation, now: float, in_phase: float) -> Action:
         if obs.deck_kg is None:
             return self._fail("The deck stopped weighing part-way through.")
@@ -429,28 +532,36 @@ class CalibrationRun:
         want_kg = self.baseline_kg * (1.0 - target / 100.0)
         error_kg = obs.deck_kg - want_kg
 
+        # The controller runs on every tick, in the band or out of it. Deciding
+        # when a point counts is a separate question, asked below.
+        measured = 100.0 * (1.0 - obs.deck_kg / self.baseline_kg)
+        changed = self._drive(now, target, measured)
+        self._pressures = [(t, g) for t, g in self._pressures if now - t <= HOLD_S]
+        self._pressures.append((now, obs.gauge_psi))
+
         if abs(error_kg) > self.band_kg():
             self._inside_since_s = None
-            return self._nudge(now, error_kg)
+            return Action(power_percent=changed)
 
         # In the band. It only counts while the patient is actually still --
         # judged on the deck's own average, for the reason in _deck_held_still.
         if not self._deck_held_still(now, obs.deck_kg):
             self._inside_since_s = None
             self.prompt = "Please stand still — hold the rails lightly, feet flat."
-            return Action(prompt=self.prompt)
+            return Action(power_percent=changed, prompt=self.prompt)
 
         if self._inside_since_s is None:
             self._inside_since_s = now
         if now - self._inside_since_s < HOLD_S:
-            return Action()
+            return Action(power_percent=changed)
 
         # Recorded where it actually landed, not where it was aimed. The fit
         # wants a true pairing, not a round number.
         reached = 100.0 * (1.0 - obs.deck_kg / self.baseline_kg)
+        aligned_psi = sum(g for _, g in self._pressures) / len(self._pressures)
         self.points.append(OffloadPoint(
             offload_percent=round(reached, 2),
-            gauge_psi=obs.gauge_psi,
+            gauge_psi=aligned_psi,
             power_percent=self.power,
             deck_kg=obs.deck_kg,
             at_s=round(self._elapsed(now), 1),

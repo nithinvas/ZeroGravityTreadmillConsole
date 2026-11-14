@@ -17,21 +17,43 @@ Three facts decide the shape of this, and each rules something out:
 Which leaves: start from the power the calibration recorded for this offload,
 trim slowly on the error, and once inside the band **stop touching it**. The
 chamber has a stable equilibrium at every power; left alone it will sit there.
+
+The trimming was fixed steps -- two percent up, three down, every half second --
+and on two pumps that oscillated: a 30% hold swung between 18% and 38% for as
+long as it ran, which is a walking patient's weight bouncing by seven kilograms.
+Fixed steps ignore that the chamber answers about a second late, and two pumps
+make every step twice as big. Outside the band it is now a PI controller on
+pressure (see pid.py), tuned against the fitted two-pump model; inside the band
+it still leaves the pump alone.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from treadmill.bws.pid import PI
 
 #: Never narrower than one power step is worth, or the loop cannot settle.
 MIN_DEADBAND_PSI = 0.010
 DEADBAND_FRACTION = 0.03
-#: Power steps. Up is actuated and fast, so it is approached carefully; down
-#: waits on a leak nobody has measured, so it is taken readily.
-MAX_STEP_UP = 2
-MAX_STEP_DOWN = 3
-#: No faster than two true sensor periods.
-STEP_INTERVAL_S = 0.5
+#: PI gains, in percent of power per psi of error and seconds. Tuned on the
+#: fitted two-pump chamber (handover/two-pump-control/) for no overshoot across
+#: a -30% to +40% spread of seal, with half again the measured dead time.
+HOLD_KC = 45.0
+HOLD_TI_S = 3.5
+#: Start a hold at this fraction of the power the calibration recorded.
+#:
+#: The recorded power is right for the moment it was recorded; a seal that has
+#: shifted since makes it wrong, and a hint 30% too high started at face value
+#: overshot by 7.5 points before the loop pulled it back. Starting at 80% and
+#: letting the PI climb kept every case within 3 points, for a second or two
+#: more -- approaching from underneath, as everywhere else in this package.
+HINT_FRACTION = 0.8
+#: Power may rise no faster than this; it may always fall at once.
+HOLD_RISE_PER_S = 4.0
+#: A gap between updates longer than this is not integrated: whatever happened
+#: in it was not seen, and a long gap would otherwise become a burst of power.
+MAX_DT_S = 0.5
 #: Sitting above target this long with the pump already off is worth saying.
 OVER_PATIENCE_S = 6.0
 #: How long the pressure has to stay inside the band before this says it is
@@ -65,7 +87,13 @@ class PressureHold:
     #: A slow average of the readings, for deciding whether this is holding.
     mean_psi: float | None = None
 
-    _next_step_s: float = 0.0
+    _pi: PI = field(default_factory=PI)
+    _last_s: float | None = None
+
+    def __post_init__(self) -> None:
+        self._pi = PI(kc=HOLD_KC, ti_s=HOLD_TI_S, rise_per_s=HOLD_RISE_PER_S,
+                      out_max=float(self.ceiling))
+        self._pi.reset(float(self.power))
 
     def deadband(self) -> float:
         return max(MIN_DEADBAND_PSI, DEADBAND_FRACTION * self.target_psi)
@@ -96,6 +124,9 @@ class PressureHold:
             self.settled = False
             self.inside_since_s = None
 
+        dt = 0.0 if self._last_s is None else min(MAX_DT_S, max(0.0, now_s - self._last_s))
+        self._last_s = now_s
+
         if abs(error) <= band:
             # The plant holds itself here. Fiddling with a one-sided actuator
             # against an unmeasured leak is how this becomes a slow oscillation.
@@ -103,26 +134,19 @@ class PressureHold:
             self.stuck_high = False
             return None
 
-        if error < 0:                      # too much pressure
-            if self.power == 0:
-                # Nothing left to give back; the leak is the only way down.
-                if self.over_since_s is None:
-                    self.over_since_s = now_s
-                self.stuck_high = (now_s - self.over_since_s) >= OVER_PATIENCE_S
-                return None
-            self.over_since_s = None
-            if now_s < self._next_step_s:
-                return None
-            self._next_step_s = now_s + STEP_INTERVAL_S
-            self.power = max(0, self.power - MAX_STEP_DOWN)
-            return self.power
-
+        if error < 0 and self.power == 0:
+            # Nothing left to give back; the leak is the only way down.
+            if self.over_since_s is None:
+                self.over_since_s = now_s
+            self.stuck_high = (now_s - self.over_since_s) >= OVER_PATIENCE_S
+            return None
         self.over_since_s = None
-        self.stuck_high = False
-        if self.power >= self.ceiling:
+        if error > 0:
+            self.stuck_high = False
+
+        self._pi.out_max = float(self.ceiling)
+        new = min(self.ceiling, self._pi.update(self.target_psi, gauge_psi, dt))
+        if new == self.power:
             return None
-        if now_s < self._next_step_s:
-            return None
-        self._next_step_s = now_s + STEP_INTERVAL_S
-        self.power = min(self.ceiling, self.power + MAX_STEP_UP)
-        return self.power
+        self.power = new
+        return new
