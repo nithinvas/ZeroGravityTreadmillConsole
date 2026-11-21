@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from treadmill import __version__
+from treadmill.advisor import analyse
 from treadmill.belt.controller import TreadmillError
 from treadmill.belt.ftms import SESSION_START_SPEED_KPH
 from treadmill.calibration import solver
@@ -362,6 +363,14 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
     @app.get("/api/patients/recent")
     def recent_patients(limit: int = Query(8, ge=1, le=50)) -> list[dict[str, Any]]:
         return _with_activity(console.people.recent_patients(limit))
+
+    @app.get("/api/patients/{patient_id}/advisor")
+    def patient_advisor(patient_id: str) -> dict[str, Any]:
+        """Progress across this patient's sessions, and suggestions with their basis."""
+        found = console.people.patient(patient_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="No such patient.")
+        return analyse(found.as_dict(), console.sessions.records_for_patient(patient_id))
 
     @app.post("/api/patients")
     def add_patient(body: PatientIn) -> dict[str, Any]:

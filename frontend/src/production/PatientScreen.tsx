@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { getJson } from "../api";
 import { fmtDuration } from "../format";
 import type { Patient } from "./HomeScreen";
+import { AdvisorPanel } from "./AdvisorPanel";
+import { Icon } from "./Icon";
 import { initials } from "./parts";
 
 /**
@@ -38,6 +40,7 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
 }) {
   const [p, setP] = useState<PatientFull | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [advisor, setAdvisor] = useState(false);
 
   useEffect(() => {
     getJson<PatientFull>(`/api/patients/${encodeURIComponent(patientId)}`)
@@ -48,7 +51,11 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
   if (!p) return <div className="prod-empty">Loading…</div>;
 
   const sessions = [...(p.sessions ?? [])].sort((a, b) => b.started_at.localeCompare(a.started_at));
-  const trend = sessions.filter((s) => s.main_cadence).slice(0, 12).reverse();
+  // The same bar the advisor uses: a few seconds of stepping on and off is not
+  // a point on a recovery curve, and on the first rig such sessions were most
+  // of the history.
+  const trend = sessions.filter((s) => s.main_cadence && s.walking_s >= 60 && s.steps_accepted >= 40)
+    .slice(0, 12).reverse();
 
   return (
     <div style={{ padding: 22, maxWidth: 1080, margin: "0 auto" }}>
@@ -64,11 +71,17 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
         </div>
         <div style={{ marginLeft: "auto", display: "flex", gap: 10 }}>
           <button className="prod-btn ghost" onClick={onBack}>Back</button>
+          <button className="prod-btn" aria-expanded={advisor} onClick={() => setAdvisor((a) => !a)}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <Icon name="spark" size={18} /> AI Advisor
+          </button>
           <button className="prod-btn primary big" onClick={() => onStart(p)}>Start session</button>
         </div>
       </div>
 
-      {trend.length > 2 && <CadenceTrend sessions={trend} />}
+      {advisor && <AdvisorPanel patientId={p.id} onClose={() => setAdvisor(false)} />}
+
+      {!advisor && trend.length > 2 && <CadenceTrend sessions={trend} />}
 
       <div className="prod-eyebrow" style={{ marginTop: 18 }}>
         Previous sessions{sessions.length ? ` (${sessions.length})` : ""}

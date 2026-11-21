@@ -461,6 +461,35 @@ class SessionManager:
         feet = _read_feet(directory / "feet.csv")
         return {"meta": meta, "summary": summary, "steps": steps, "trace": trace, "feet": feet}
 
+    def records_for_patient(self, patient_id: str, limit: int = 200
+                            ) -> list[tuple[dict[str, Any], dict[str, Any] | None, list[dict[str, Any]]]]:
+        """Every saved session of one patient: metadata, summary and steps.
+
+        For the advisor. Leaves out the trace and the foot curves, which it does
+        not use and which are most of a session's size.
+        """
+        out = []
+        for row in self.index.search(patient_id, None, None, limit, 0):
+            directory = self._folder(str(row.get("id", "")))
+            if directory is None:
+                continue
+            try:
+                meta = json.loads((directory / "session.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if (meta.get("details") or {}).get("patient_id") != patient_id:
+                continue                      # the index search matches substrings
+            if meta.get("status") == "recording":
+                continue
+            summary_path = directory / "summary.json"
+            try:
+                summary = (json.loads(summary_path.read_text(encoding="utf-8"))
+                           if summary_path.exists() else None)
+            except (OSError, ValueError):
+                summary = None
+            out.append((meta, summary, _read_steps(directory / "steps.csv")))
+        return out
+
     def file_path(self, session_id: str, name: str) -> Path | None:
         directory = self._folder(session_id)
         if directory is None or name not in ("steps.csv", "trace.csv", "session.json", "summary.json"):

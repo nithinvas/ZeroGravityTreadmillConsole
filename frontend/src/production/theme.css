@@ -583,3 +583,17 @@
   .cg-zip-closed { stroke-dashoffset: 0; }
 }
 @media (max-width: 760px) { .cg { grid-template-columns: 1fr; } }
+
+/* ---- AdvisorPanel ---- */
+.adv { margin-bottom: 18px; }
+.adv-headline { font-size: 13px; font-weight: 700; padding: 4px 12px; border-radius: 999px; border: 1px solid; }
+.adv-sugg { border: 1px solid var(--line); border-left: 4px solid; border-radius: 12px; padding: 12px 14px;
+            background: var(--panel-2); }
+.adv-tag { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+           border: 1px solid; border-radius: 999px; padding: 2px 8px; }
+.adv-why { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: var(--bg); font-size: 13.5px; }
+.adv-why ul { margin: 4px 0 10px; padding-left: 18px; }
+.adv-why p { margin: 4px 0 10px; }
+.adv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.adv-metric { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--panel-2); }
+.adv-sources { font-size: 13px; display: grid; gap: 8px; padding-left: 18px; }
