@@ -42,6 +42,15 @@ class SampleClock:
         """Forgets all history. Call when a new segment starts."""
         self._clock: float | None = None
         self._last_arrival: int | None = None
+        #: Where the interval being measured began, and the samples in it so far.
+        self._interval_start: int | None = None
+        self._interval_samples = 0
+        #: Exponentially forgotten totals of time and samples: the mean period is
+        #: their ratio, not an average of per-interval ratios. Reads that carry
+        #: one packet or two make each interval's own ratio lumpy, and averaging
+        #: those ran 7% slow on the link simulator.
+        self._sum_us = 0.0
+        self._sum_samples = 0.0
         self._mean = self._nominal
         self._observations = 0
         self._rejected_in_a_row = 0
@@ -84,11 +93,28 @@ class SampleClock:
         return [round(begin + step * (i + 1)) for i in range(samples)]
 
     def _learn_period(self, samples: int, arrival_us: int) -> None:
-        previous = self._last_arrival
-        self._last_arrival = arrival_us
-        if previous is None:
+        """Learns the period from whole intervals between distinct arrival times.
+
+        One read of the link layer can hand over several payloads at once, all
+        stamped with the same arrival time. Each is not a period of zero: they
+        belong to the interval that ended when they arrived, so their samples
+        are summed, and the interval is only measured once a later arrival
+        closes it.
+        """
+        last = self._last_arrival
+        if last is not None and arrival_us <= last:
+            self._interval_samples += samples       # same read, same interval
             return
-        observed = (arrival_us - previous) / samples
+        start, counted = self._interval_start, self._interval_samples
+        self._interval_start = last
+        self._last_arrival = arrival_us
+        self._interval_samples = samples
+        if start is None or last is None or counted <= 0:
+            return
+        self._observe(last - start, counted)
+
+    def _observe(self, elapsed_us: float, samples: int) -> None:
+        observed = elapsed_us / samples
         mean = self._mean
         warmed_up = self._observations >= self.WARMUP_OBSERVATIONS
         is_stall = observed > mean * self.STALL_FACTOR
@@ -99,6 +125,7 @@ class SampleClock:
             self._rejected_in_a_row += 1
             if self._rejected_in_a_row >= self.MAX_REJECTIONS_IN_A_ROW:
                 self._observations = 0
+                self._sum_us, self._sum_samples = elapsed_us, float(samples)
                 self._mean = observed
                 self._rejected_in_a_row = 0
             return
@@ -107,5 +134,14 @@ class SampleClock:
         # Early observations outweigh the nominal seed: a running mean at first,
         # settling into exponential smoothing.
         self._observations += 1
-        weight = max(self.PERIOD_SMOOTHING, 1.0 / self._observations)
-        self._mean = mean + (observed - mean) * weight
+        # A plain running total at first, which outweighs the nominal seed,
+        # settling into exponential forgetting -- as the old running mean did.
+        if self._observations == 1:
+            keep = 0.0
+        elif self._observations * self.PERIOD_SMOOTHING <= 1.0:
+            keep = 1.0
+        else:
+            keep = 1.0 - self.PERIOD_SMOOTHING
+        self._sum_us = self._sum_us * keep + elapsed_us
+        self._sum_samples = self._sum_samples * keep + samples
+        self._mean = self._sum_us / self._sum_samples

@@ -77,3 +77,50 @@ def test_monotonic_for_any_arrival_gaps(gaps: list[int]) -> None:
     stamps = feed(clock, arrivals)
 
     assert all(b >= a for a, b in zip(stamps, stamps[1:], strict=False))
+
+
+def test_transfers_that_arrive_together_are_one_observation() -> None:
+    # The link layer hands over every payload from one read with one arrival
+    # time. Counting each as its own zero-length period dragged the mean towards
+    # zero -- 0.0 us on the link simulator, a sample period no timing survives,
+    # and a "dropped samples" count with over a hundred digits.
+    clock = SampleClock(NOMINAL_US)
+    t = 0.0
+    for _ in range(300):
+        t += 3 * 3 * NOMINAL_US
+        for _ in range(3):                      # three packets in one read
+            clock.stamp(3, round(t))
+
+    assert abs(clock.observed_period_us - NOMINAL_US) < 5.0
+
+
+def test_samples_arriving_together_are_still_spread_in_time() -> None:
+    clock = SampleClock(NOMINAL_US)
+    stamps: list[int] = []
+    t = 0.0
+    for _ in range(100):
+        t += 2 * 3 * NOMINAL_US
+        stamps += clock.stamp(3, round(t))
+        stamps += clock.stamp(3, round(t))
+    gaps = [b - a for a, b in zip(stamps[-30:], stamps[-29:], strict=False)]
+
+    assert all(b >= a for a, b in zip(stamps, stamps[1:], strict=False))
+    assert sum(gaps) / len(gaps) > 0.8 * NOMINAL_US
+
+
+def test_lumpy_reads_do_not_bias_the_period() -> None:
+    # The link simulator wakes every ~0.75 ms and hands over whatever whole
+    # three-sample packets the board has finished: sometimes none, one or two.
+    import random
+
+    rng = random.Random(7)
+    clock = SampleClock(NOMINAL_US)
+    now, made, sent = 0.0, 0, 0
+    for _ in range(20_000):
+        now += rng.uniform(500, 1_300)
+        made = int(now / NOMINAL_US)
+        while sent + 3 <= made:
+            clock.stamp(3, round(now))
+            sent += 3
+
+    assert abs(clock.observed_period_us - NOMINAL_US) < 0.01 * NOMINAL_US
