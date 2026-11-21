@@ -1,0 +1,55 @@
+/**
+ * Icons drawn as SVG, never as characters.
+ *
+ * These were Unicode symbols -- "＋", "⏻", "⌕" -- and the console's own browser
+ * has no font with those in it, so on the rig they came out as empty
+ * rectangles: New Session and the Stop button both showed a blank box. A path
+ * draws the same on every machine, whatever fonts it has.
+ */
+
+export type IconName = "plus" | "search" | "archive" | "person" | "settings" | "power";
+
+const PATHS: Record<IconName, React.ReactNode> = {
+  plus: <path d="M12 5v14M5 12h14" />,
+  search: (
+    <>
+      <circle cx="11" cy="11" r="6.5" />
+      <path d="M16 16l4.5 4.5" />
+    </>
+  ),
+  archive: (
+    <>
+      <rect x="4" y="4" width="16" height="16" rx="2" />
+      <path d="M8 9h8M8 12h8M8 15h8" />
+    </>
+  ),
+  person: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M8.5 14.2c.9 1.3 2.1 2 3.5 2s2.6-.7 3.5-2" />
+      <path d="M9.2 9.6h.01M14.8 9.6h.01" strokeWidth="2.6" />
+    </>
+  ),
+  settings: (
+    <>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7" />
+    </>
+  ),
+  power: (
+    <>
+      <path d="M12 3.5v8" />
+      <path d="M7.2 6.6a7 7 0 1 0 9.6 0" />
+    </>
+  ),
+};
+
+export function Icon({ name, size = 24 }: { name: IconName; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+      focusable="false" data-icon={name}>
+      {PATHS[name]}
+    </svg>
+  );
+}

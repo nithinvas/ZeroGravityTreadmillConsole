@@ -119,3 +119,14 @@ describe("the landing screen", () => {
     expect(screen.getByText(/Connecting to the console/i)).toBeTruthy();
   });
 });
+
+describe("the landing screen's icons", () => {
+  // The console's browser has no font with "＋" or "⏻" in it: New Session and
+  // the Stop button showed empty rectangles on the rig. Drawn icons only.
+  it("draws every icon rather than relying on a font having the character", () => {
+    const { container } = render(<LandingScreen snapshot={ready} staff={null} onGo={vi.fn()}
+      onQuickStart={vi.fn()} onSignIn={vi.fn()} onSignOut={vi.fn()} onStopEverything={vi.fn()} />);
+    expect(container.querySelectorAll("svg[data-icon]").length).toBe(5);
+    expect(container.textContent).not.toMatch(/[＋⏻⌕▤☺✸]/);
+  });
+});

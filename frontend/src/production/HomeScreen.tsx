@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Icon } from "./Icon";
 import { getJson } from "../api";
 import { fmtDuration } from "../format";
 import { initials } from "./parts";
@@ -56,12 +57,12 @@ export function HomeScreen({ onNewPatient, onPickPatient, onManageStaff, onServi
         <div className="prod-eyebrow">Start session</div>
         <div className="prod-start">
           <button className="hero" onClick={onNewPatient}>
-            <div className="icon">＋</div>
+            <div className="icon"><Icon name="plus" size={18} /></div>
             <strong>New Patient</strong>
             <small>Register and start a session</small>
           </button>
           <button className={searching ? "" : ""} onClick={() => setSearching((s) => !s)}>
-            <div className="icon">⌕</div>
+            <div className="icon"><Icon name="search" size={18} /></div>
             <strong>Existing Patient</strong>
             <small>{searching ? "Showing search" : "Search by name or ID"}</small>
           </button>

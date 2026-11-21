@@ -1,4 +1,5 @@
 import type { Snapshot } from "../types";
+import { Icon, type IconName } from "./Icon";
 import type { Staff } from "./LockScreen";
 import { initials, readiness } from "./parts";
 import { WHO_CAN, can, type Action } from "./permissions";
@@ -25,7 +26,7 @@ interface Tile {
   id: Destination;
   title: string;
   sub: string;
-  icon: string;
+  icon: IconName;
   /** Tiles that reach patient records ask who is looking first. */
   needsSignIn: boolean;
   /** What a signed-in person's role has to allow. Absent means anyone. */
@@ -34,23 +35,23 @@ interface Tile {
 
 const TILES: Tile[] = [
   { id: "new-session", title: "New Session", sub: "Register or pick a patient",
-    icon: "＋", needsSignIn: true, needs: "run-sessions" },
+    icon: "plus", needsSignIn: true, needs: "run-sessions" },
   // The same records the Patients tile reads, arranged by session rather than
   // by person. Gating one and not the other would be arbitrary.
   { id: "archive", title: "Archive", sub: "Every session this machine has run",
-    icon: "▤", needsSignIn: false },
+    icon: "archive", needsSignIn: false },
   // Reading a patient's history is not the same as acting on the machine, and
   // a therapist looking up "how did she do last week?" between patients should
   // not have to stop and type a PIN. Nothing here changes anything.
   { id: "patients", title: "Patients", sub: "Records, history and progress",
-    icon: "☺", needsSignIn: false },
+    icon: "person", needsSignIn: false },
   // Everything behind this changes how the machine behaves or what it
   // measures -- calibration above all -- so it asks for a PIN like starting a
   // session does. "Connect the belt over Bluetooth" named one thing in there
   // and hid the rest.
   { id: "treadmill", title: "Treadmill Settings",
     sub: "Calibration, belt pairing, deck height and diagnostics",
-    icon: "✸", needsSignIn: true, needs: "treadmill-settings" },
+    icon: "settings", needsSignIn: true, needs: "treadmill-settings" },
 ];
 
 /** Whether reaching `where` means saying who you are first. */
@@ -88,7 +89,7 @@ export function LandingScreen({ snapshot, staff, onGo, onQuickStart, onSignIn, o
           return (
             <button key={t.id} className={`prod-tile${barred ? " barred" : ""}`}
               disabled={barred} onClick={() => onGo(t.id)}>
-              <span className="prod-tile-icon" aria-hidden="true">{t.icon}</span>
+              <span className="prod-tile-icon" aria-hidden="true"><Icon name={t.icon} size={34} /></span>
               <span className="prod-tile-text">
                 <strong>{t.title}</strong>
                 <small>{barred && t.needs ? WHO_CAN[t.needs] : t.sub}</small>
@@ -108,7 +109,7 @@ export function LandingScreen({ snapshot, staff, onGo, onQuickStart, onSignIn, o
 
       <div className="prod-landing-foot">
         <button className="prod-icon-btn danger" title="Stop the treadmill"
-          aria-label="Stop the treadmill" onClick={onStopEverything}>⏻</button>
+          aria-label="Stop the treadmill" onClick={onStopEverything}><Icon name="power" size={20} /></button>
 
         {staff ? (
           <button className="prod-btn" onClick={onSignOut}>

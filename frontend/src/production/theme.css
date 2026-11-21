@@ -540,3 +540,7 @@
 .prod-tile.barred:hover { border-color: var(--line); }
 .prod-tile.barred:active { transform: none; }
 
+/* SVG icons (Icon.tsx) fill their round or square holders, whatever size those
+   are; the size prop is only what they start from. */
+.prod-tile-icon svg { width: 48%; height: 48%; }
+.prod-icon-btn { display: grid; place-items: center; }
