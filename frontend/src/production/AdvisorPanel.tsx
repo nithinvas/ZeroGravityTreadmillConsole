@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getJson } from "../api";
 import { fmtDuration } from "../format";
+import { Icon } from "./Icon";
 
 /**
  * The patient advisor: progress across this patient's sessions, and what the
@@ -146,7 +147,7 @@ function SuggestionCard({ s, sources }: { s: AdvisorSuggestion; sources: Advisor
   );
 }
 
-export function AdvisorPanel({ patientId, onClose }: { patientId: string; onClose: () => void }) {
+export function AdvisorPanel({ patientId, onClose }: { patientId: string; onClose?: () => void }) {
   const [r, setR] = useState<AdvisorReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showSessions, setShowSessions] = useState(false);
@@ -160,14 +161,18 @@ export function AdvisorPanel({ patientId, onClose }: { patientId: string; onClos
   return (
     <section className="prod-card adv" aria-label="AI Advisor">
       <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <div className="prod-eyebrow" style={{ margin: 0 }}>AI Advisor</div>
+        <div className="prod-eyebrow" style={{ margin: 0, display: "inline-flex", gap: 6, alignItems: "center" }}>
+          <Icon name="spark" size={15} /> AI Advisor
+        </div>
         {r && (
           <span className="adv-headline" style={{ color: HEADLINE_TONE[r.headline] ?? "var(--muted)",
                                                   borderColor: HEADLINE_TONE[r.headline] ?? "var(--line)" }}>
             {r.headline}
           </span>
         )}
-        <button className="prod-btn ghost" style={{ marginLeft: "auto" }} onClick={onClose}>Close</button>
+        {onClose && (
+          <button className="prod-btn ghost" style={{ marginLeft: "auto" }} onClick={onClose}>Close</button>
+        )}
       </div>
 
       {error && <div className="prod-error" role="alert" style={{ marginTop: 12 }}>{error}</div>}

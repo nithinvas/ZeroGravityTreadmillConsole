@@ -3,7 +3,6 @@ import { getJson } from "../api";
 import { fmtDuration } from "../format";
 import type { Patient } from "./HomeScreen";
 import { AdvisorPanel } from "./AdvisorPanel";
-import { Icon } from "./Icon";
 import { initials } from "./parts";
 
 /**
@@ -40,7 +39,6 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
 }) {
   const [p, setP] = useState<PatientFull | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [advisor, setAdvisor] = useState(false);
 
   useEffect(() => {
     getJson<PatientFull>(`/api/patients/${encodeURIComponent(patientId)}`)
@@ -58,8 +56,8 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
     .slice(0, 12).reverse();
 
   return (
-    <div style={{ padding: 22, maxWidth: 1080, margin: "0 auto" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 16, marginBottom: 18 }}>
+    <div className="pt-screen">
+      <div className="pt-head">
         <div className="prod-avatar" style={{ width: 52, height: 52, fontSize: 18 }}>{initials(p.name)}</div>
         <div>
           <h2 style={{ margin: 0 }}>{p.name}<span className="pid" style={{ marginLeft: 10 }}>{p.id}</span></h2>
@@ -71,55 +69,56 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
         </div>
         <div style={{ marginLeft: "auto", display: "flex", gap: 10 }}>
           <button className="prod-btn ghost" onClick={onBack}>Back</button>
-          <button className="prod-btn" aria-expanded={advisor} onClick={() => setAdvisor((a) => !a)}
-                  style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-            <Icon name="spark" size={18} /> AI Advisor
-          </button>
           <button className="prod-btn primary big" onClick={() => onStart(p)}>Start session</button>
         </div>
       </div>
 
-      {advisor && <AdvisorPanel patientId={p.id} onClose={() => setAdvisor(false)} />}
+      {/* Sessions on the left, compact; the advisor's reading of them on the
+          right, where the room was. Each scrolls on its own. */}
+      <div className="pt-cols">
+        <div className="pt-left">
+          {trend.length > 2 && <CadenceTrend sessions={trend} />}
 
-      {!advisor && trend.length > 2 && <CadenceTrend sessions={trend} />}
+          <div className="prod-eyebrow" style={{ marginTop: trend.length > 2 ? 14 : 0 }}>
+            Previous sessions{sessions.length ? ` (${sessions.length})` : ""}
+          </div>
 
-      <div className="prod-eyebrow" style={{ marginTop: 18 }}>
-        Previous sessions{sessions.length ? ` (${sessions.length})` : ""}
-      </div>
-
-      {sessions.length === 0 && (
-        <div className="prod-empty">
-          No sessions yet. Tap <strong>Start session</strong> to record the first one.
-        </div>
-      )}
-
-      <div style={{ display: "grid", gap: 10 }}>
-        {sessions.map((s) => (
-          <button key={s.id} className="prod-patient" onClick={() => onOpenSession(s.id)}>
-            <div className="who">
-              <div className="name">
-                {new Date(s.started_at).toLocaleDateString(undefined,
-                  { weekday: "short", day: "numeric", month: "short" })}
-                <span className="pid">
-                  {new Date(s.started_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
-                </span>
-                {s.status !== "completed" && (
-                  <span className="tag" style={{ color: "var(--danger)" }}>{s.status}</span>
-                )}
-              </div>
-              <div className="meta">
-                {[
-                  fmtDuration(s.duration_s),
-                  `${s.steps_accepted ?? 0} steps`,
-                  s.distance_m ? `${s.distance_m.toFixed(1)} m` : null,
-                  s.main_cadence ? `${s.main_cadence.toFixed(0)} steps/min` : null,
-                  s.main_step_length ? `${s.main_step_length.toFixed(2)} m step` : null,
-                ].filter(Boolean).join(" · ")}
-              </div>
+          {sessions.length === 0 && (
+            <div className="prod-empty">
+              No sessions yet. Tap <strong>Start session</strong> to record the first one.
             </div>
-            <div className="go">›</div>
-          </button>
-        ))}
+          )}
+
+          <div style={{ display: "grid", gap: 6 }}>
+            {sessions.map((s) => (
+              <button key={s.id} className="pt-row" onClick={() => onOpenSession(s.id)}>
+                <span className="pt-date">
+                  <strong>
+                    {new Date(s.started_at).toLocaleDateString(undefined,
+                      { weekday: "short", day: "numeric", month: "short" })}
+                  </strong>
+                  <span className="mono muted">
+                    {new Date(s.started_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
+                  </span>
+                  {s.status !== "completed" && <span style={{ color: "var(--danger)" }}>{s.status}</span>}
+                </span>
+                <span className="pt-meta">
+                  {[
+                    fmtDuration(s.duration_s),
+                    `${s.steps_accepted ?? 0} steps`,
+                    s.main_cadence ? `${s.main_cadence.toFixed(0)}/min` : null,
+                    s.main_step_length ? `${s.main_step_length.toFixed(2)} m` : null,
+                  ].filter(Boolean).join(" · ")}
+                </span>
+                <span className="go" aria-hidden="true">›</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="pt-right">
+          <AdvisorPanel patientId={p.id} />
+        </div>
       </div>
     </div>
   );
