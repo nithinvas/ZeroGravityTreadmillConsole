@@ -2,6 +2,7 @@ import { useState } from "react";
 import { postJson } from "../api";
 import { fmtNum } from "../format";
 import type { BwsState, Snapshot } from "../types";
+import { CalibrateGuide } from "./CalibrateGuide";
 import { Icon } from "./Icon";
 
 /**
@@ -371,6 +372,8 @@ export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStar
           Zip the patient in, stand them still in the middle of the deck, hands off the rails.
           About a minute.
         </p>
+        {/* Until this patient is calibrated: once it is, they know. */}
+        {!here && !running && <CalibrateGuide />}
         <div style={{ display: "flex", gap: 12, alignItems: "center", marginTop: 10, flexWrap: "wrap" }}>
           {running ? (
             <button className="prod-btn" disabled={busy} onClick={() => void send("/api/bws/calibrate/abort")}>

@@ -557,3 +557,29 @@
 /* The reading being taken now, in the calibration progress bar. */
 @keyframes prod-pulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
 .prod-pulse { animation: prod-pulse 1.4s ease-in-out infinite; }
+
+/* ---- CalibrateGuide: what to do before pressing Calibrate ---- */
+.cg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 14px 0 6px; }
+.cg-step { margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 14px;
+           background: var(--panel-2); display: grid; gap: 8px; }
+.cg-pic { color: var(--fg); }
+.cg-pic svg { display: block; width: 100%; height: auto; max-height: 150px; }
+.cg-step figcaption { display: grid; gap: 2px; }
+.cg-step strong { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+.cg-step figcaption > span { color: var(--muted); font-size: 13px; padding-left: 30px; }
+.cg-n { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; flex: none;
+        font-size: 12px; font-weight: 700; color: var(--bg); background: var(--accent); }
+@keyframes cg-zip { 0%, 12% { transform: translateX(46px); } 70%, 100% { transform: translateX(114px); } }
+@keyframes cg-zip-close { 0%, 12% { stroke-dashoffset: 68; } 70%, 100% { stroke-dashoffset: 0; } }
+@keyframes cg-pulse { 0%, 100% { opacity: .25; transform: scale(.9); } 50% { opacity: 1; transform: scale(1); } }
+@keyframes cg-still { 0%, 100% { opacity: 1; } 50% { opacity: .75; } }
+.cg-zip-pull { animation: cg-zip 3.2s ease-in-out infinite; }
+.cg-zip-closed { stroke-dasharray: 68; animation: cg-zip-close 3.2s ease-in-out infinite; }
+.cg-target { transform-box: fill-box; transform-origin: center; animation: cg-pulse 2.2s ease-in-out infinite; }
+.cg-person { animation: cg-still 2.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .cg-zip-pull, .cg-zip-closed, .cg-target, .cg-person { animation: none; }
+  .cg-zip-pull { transform: translateX(114px); }
+  .cg-zip-closed { stroke-dashoffset: 0; }
+}
+@media (max-width: 760px) { .cg { grid-template-columns: 1fr; } }
