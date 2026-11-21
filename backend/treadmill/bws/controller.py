@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -94,6 +95,17 @@ PAUSE_BUDGET_S = 20.0
 #: How long a tare takes, and how quiet it has to be.
 TARE_WINDOW_S = 2.0
 TARE_MAX_SPREAD_PSI = 0.02
+#: A fresh tare needs the chamber at room pressure: the patient is weighed in
+#: the same two seconds, and air still in the chamber would lift them a little
+#: and read every offload after it a little high.
+CHAMBER_EMPTY_PSI = 0.005
+#: "Calibrate again" may reuse this patient's tare and weight if they are no
+#: older than this, so it starts at once instead of waiting for the chamber to
+#: empty. Room pressure moves with the weather, but not by much in ten minutes.
+REUSE_TARE_S = 600.0
+#: The chamber's leak rate on two pumps (handover/two-pump-control/), for
+#: telling the operator how long emptying will take.
+LEAK_PER_S = 0.587
 
 
 class BwsState(str, Enum):
@@ -136,6 +148,7 @@ class BwsController:
         #: What was last commanded. Not a measurement -- nothing reports back.
         self.power = 0
         self.ambient_psi: float | None = None
+        self._tared_at: float | None = None
         self.gauge_psi: float | None = None
         self.absolute_psi: float | None = None
         #: Triac commands handed to the link without it raising. Not proof the
@@ -442,6 +455,7 @@ class BwsController:
             return
         self.ambient_psi = sum(samples) / len(samples)
         self.gauge_psi = 0.0
+        self._tared_at = self._clock()
         self.state = BwsState.IDLE
         self.prompt = ""
         log_event(log, logging.INFO, "bws.tared",
@@ -455,7 +469,7 @@ class BwsController:
     # ---- calibration ------------------------------------------------------
 
     async def start_calibration(self, points: tuple[float, ...] | None = None,
-                                retare: bool = False) -> dict[str, Any]:
+                                retare: bool = False, reuse: bool = False) -> dict[str, Any]:
         """Starts a calibration. With `retare`, takes a fresh tare first.
 
         The session wizard asks for the fresh tare: it is one button for the
@@ -486,6 +500,24 @@ class BwsController:
                 raise BwsError(
                     f"The deck is only carrying {reading[0]:.1f} kg. Have the "
                     f"patient stand on it with both feet before calibrating.")
+            previous = self.mapping
+            recent_tare = (self._tared_at is not None
+                           and self._clock() - self._tared_at <= REUSE_TARE_S)
+            if retare and reuse and previous is not None and recent_tare and self.tared:
+                # Calibrate again, same patient, minutes later: keep the zero and
+                # the weight, and go straight to fitting the shorts. Nothing to
+                # empty the chamber for.
+                await self._command(0)
+                self.hold = None
+                self.target_offload = None
+                self.mapping = None
+                self._begin_run(points, baseline_kg=previous.baseline_kg)
+                return self.snapshot()
+            if retare and self.gauge_psi is not None and self.gauge_psi > CHAMBER_EMPTY_PSI:
+                wait = math.log(self.gauge_psi / CHAMBER_EMPTY_PSI) / LEAK_PER_S
+                raise BwsError(
+                    f"The chamber still has air in it. It empties by itself in about "
+                    f"{max(1, round(wait))} s; calibrate then.")
             await self._command(0)
             self.hold = None
             self.target_offload = None
@@ -505,9 +537,12 @@ class BwsController:
             self._begin_run(points)
             return self.snapshot()
 
-    def _begin_run(self, points: tuple[float, ...] | None) -> None:
+    def _begin_run(self, points: tuple[float, ...] | None,
+                   baseline_kg: float | None = None) -> None:
         """The pump is already off and the sensor tared."""
         self.run = CalibrationRun(targets=points) if points else CalibrationRun()
+        if baseline_kg is not None:
+            self.run.start_seated(baseline_kg)
         self.state = BwsState.CALIBRATING
         self.fault = ""
         # The tare's "do not touch the shorts" otherwise stayed on screen all

@@ -32,11 +32,10 @@ export const PRESETS = [
 ];
 
 const PHASE: Record<string, string> = {
-  tare: "Zeroing the pressure sensor",
-  seat: "Seating the shorts",
-  relax: "Emptying the chamber",
-  baseline: "Weighing the patient",
-  hold: "Taking a reading",
+  tare: "Getting ready",
+  baseline: "Getting ready",
+  seat: "Fitting the shorts",
+  hold: "Calibrating",
   done: "Finished",
   failed: "Failed",
   aborted: "Stopped",
@@ -53,66 +52,53 @@ export interface CalStep {
   state: StepState;
   /** What the step found, once it has. */
   result?: string;
+  /** For the stage that takes the readings: how many of how many are done. */
+  progress?: { done: number; total: number };
 }
 
 /**
- * The calibration, as the list of steps the operator watches go by.
+ * The calibration, as three stages the operator watches go by.
  *
- * It used to be one changing label and four dots, which said nothing about
- * what was coming or what each stage had found. A therapist needs to know what
- * to tell the patient now ("stand still", "hands off the rails"), how far
- * through it is, and -- afterwards -- what it measured: the patient's weight,
- * and the offload and pressure each reading actually landed on.
+ * Getting ready (zero the sensor and weigh, in the same two seconds, before
+ * any air goes in), fitting the shorts, then calibrating -- the readings, as
+ * one progress bar. The offloads it stops at are an engineering detail and
+ * are not shown; neither is "fit the line", which is instant arithmetic. What
+ * the operator needs is what to tell the patient now, and how far through it is.
  */
 export function calibrationSteps(b: BwsState, here: boolean): CalStep[] {
   const cal = b.calibration;
   const targets = cal?.targets?.length ? cal.targets : DEFAULT_TARGETS;
   const m = here ? b.mapping : null;
-  const points = m ? m.points : cal?.recorded ?? [];
+  const readings = Math.max(0, (m ? m.points.length : cal?.recorded.length ?? 0) - 1);
   const baselineKg = m?.baseline_kg ?? cal?.baseline_kg ?? null;
 
   const steps: Omit<CalStep, "state">[] = [
-    { title: "Zero the pressure sensor",
-      say: "Pump off. Nobody touches the shorts for two seconds." },
-    { title: "Seat the shorts",
-      say: "The chamber fills gently until the shorts are snug. Patient stands still, hands off the rails." },
-    { title: "Empty the chamber",
-      say: "The pump stops and the air leaks back out." },
-    { title: "Weigh the patient",
-      say: "Full weight on the deck. Standing still, looking ahead.",
+    { title: "Getting ready",
+      say: "Zeroing the sensor and weighing. Stand still, hands off the rails, don't lean on the shorts.",
       result: baselineKg !== null ? `${fmtNum(baselineKg, 1)} kg` : undefined },
-    ...targets.map((t, i) => {
-      const p = points[i + 1];
-      return {
-        title: `Reading at ${fmtNum(t, 0)}% offload`,
-        say: "The pump settles the patient at this offload and records the pressure. Stand still.",
-        result: p ? `${fmtNum(p.offload_percent, 1)}% at ${p.gauge_psi.toFixed(3)} psi` : undefined,
-      };
-    }),
-    { title: "Fit the line",
-      say: "Pressure against offload, for this patient only.",
-      result: m ? `straight line, R² ${m.quality.r_squared.toFixed(3)}` : undefined },
+    { title: "Fitting the shorts",
+      say: "The shorts tighten. Stand still and hold the rails lightly." },
+    { title: "Calibrating",
+      say: "Stand still.",
+      progress: { done: Math.min(readings, targets.length), total: targets.length } },
   ];
 
-  // Where the run is now, as an index into the list above.
   let now: number;
   const running = b.state === "taring" || b.state === "calibrating";
   if (b.state === "taring") now = 0;
   else if (running && cal) {
-    now = cal.phase === "tare" ? 0
+    now = cal.phase === "tare" || cal.phase === "baseline" ? 0
       : cal.phase === "seat" ? 1
-      : cal.phase === "relax" ? 2
-      : cal.phase === "baseline" ? 3
-      : cal.phase === "hold" ? 4 + Math.max(0, cal.point_index)
-      : cal.phase === "done" ? steps.length
-      : steps.length - 1;
+      : cal.phase === "hold" ? 2
+      : steps.length;
   } else if (m) now = steps.length;
   else now = -1;
 
   const failedHere = !running && !m && cal !== null
     && (cal.phase === "failed" || cal.phase === "aborted");
-  const failedAt = failedHere ? Math.min(steps.length - 1, Math.max(0,
-    cal.recorded.length > 0 ? 3 + cal.recorded.length : 1)) : -1;
+  const failedAt = !failedHere ? -1
+    : cal.recorded.length === 0 ? 0
+    : "seat" in (cal.timings ?? {}) ? 2 : 1;
 
   return steps.map((st, i) => {
     const state: StepState = i === failedAt ? "failed"
@@ -146,7 +132,25 @@ function StepList({ steps, prompt }: { steps: CalStep[]; prompt: string }) {
             <span>
               <strong style={{ color: st.state === "now" ? "var(--accent)" : undefined }}>{st.title}</strong>
               {st.state === "now" && (
-                <div style={{ fontSize: 14, marginTop: 2 }}>{prompt || st.say}</div>
+                <div style={{ fontSize: 14, marginTop: 2 }}>{st.progress ? st.say : prompt || st.say}</div>
+              )}
+              {st.progress && (st.state === "now" || st.state === "done") && (
+                <div role="progressbar" aria-label="Calibration progress"
+                     aria-valuemin={0} aria-valuemax={st.progress.total}
+                     aria-valuenow={st.state === "done" ? st.progress.total : st.progress.done}
+                     style={{ display: "grid", gridTemplateColumns: `repeat(${st.progress.total}, 1fr)`,
+                              gap: 6, marginTop: 8, maxWidth: 420 }}>
+                  {Array.from({ length: st.progress.total }, (_, k) => {
+                    const filled = st.state === "done" || k < st.progress!.done;
+                    const current = st.state === "now" && k === st.progress!.done;
+                    return (
+                      <span key={k} className={current ? "prod-pulse" : undefined}
+                            style={{ height: 10, borderRadius: 999,
+                                     background: filled ? "var(--accent)"
+                                       : current ? "rgba(25,229,165,.35)" : "var(--line)" }} />
+                    );
+                  })}
+                </div>
               )}
             </span>
             <span className="mono muted" style={{ fontSize: 13, whiteSpace: "nowrap" }}>{st.result ?? ""}</span>
@@ -157,8 +161,15 @@ function StepList({ steps, prompt }: { steps: CalStep[]; prompt: string }) {
   );
 }
 
-/** Chamber pressure above which a fresh tare would read the leak, not the room. */
-const EMPTY_PSI = 0.01;
+/**
+ * Chamber pressure above which a fresh tare would read the leak, not the room.
+ * Matches the console's own CHAMBER_EMPTY_PSI, which refuses above it.
+ */
+const EMPTY_PSI = 0.005;
+/** The two-pump chamber's leak rate, per second, for the "about N s" estimate. */
+const LEAK_PER_S = 0.587;
+/** The calibration's weighing and the Weight step's agree within this. */
+const WEIGHT_AGREE_KG = 1.0;
 
 /**
  * A mapping made during this wizard, for this patient.
@@ -226,22 +237,29 @@ function Line({ m }: { m: NonNullable<BwsState["mapping"]> }) {
   );
 }
 
-export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStartedAt }: {
+export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStartedAt, recordKg = null }: {
   snapshot: Snapshot;
   bws: number;
   setBws: (pct: number) => void;
   calStartedAt: number | null;
   setCalStartedAt: (t: number) => void;
+  /** What the Weight step recorded, to check the calibration's own weighing against. */
+  recordKg?: number | null;
 }) {
   const b = snapshot.bws;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [details, setDetails] = useState(false);
   const weight = snapshot.weight;
   const cal = b.calibration;
   const running = b.state === "taring" || b.state === "calibrating";
   const here = calibratedHere(b, calStartedAt);
   const m = here ? b.mapping : null;
-  const chamberFull = (b.gauge_psi ?? 0) > EMPTY_PSI && !running;
+  // A first calibration zeroes the sensor and weighs the patient, which needs an
+  // empty chamber. "Calibrate again" reuses that zero and weight, so it need not wait.
+  const chamberFull = !here && (b.gauge_psi ?? 0) > EMPTY_PSI && !running;
+  const emptyInS = chamberFull && b.gauge_psi
+    ? Math.max(1, Math.round(Math.log(b.gauge_psi / EMPTY_PSI) / LEAK_PER_S)) : 0;
   const steps = calibrationSteps(b, here);
   // The run's own prompt is the current one; the console-level prompt can be
   // left over from the tare.
@@ -268,7 +286,7 @@ export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStar
   const calibrate = async () => {
     setBws(0);
     setCalStartedAt(Date.now());
-    await send("/api/bws/calibrate", { retare: true });
+    await send("/api/bws/calibrate", { retare: true, reuse: here });
   };
 
   const choose = async (pct: number) => {
@@ -283,7 +301,7 @@ export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStar
   const holding = b.state === "holding" && b.target_offload === bws && bws > 0;
   const status =
     b.state === "fault" ? { text: "Pump stopped", tone: "var(--danger, #e5534b)" }
-    : b.state === "taring" ? { text: "Measuring the room", tone: "var(--accent)" }
+    : b.state === "taring" ? { text: "Getting ready", tone: "var(--accent)" }
     : b.state === "calibrating" ? { text: cal ? PHASE[cal.phase] ?? cal.phase : "Calibrating", tone: "var(--accent)" }
     : holding && b.settled ? { text: `Holding ${bws}%`, tone: "var(--ok)" }
     : holding ? { text: `Reaching ${bws}%`, tone: "var(--warn)" }
@@ -312,27 +330,21 @@ export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStar
         <div>
           <div className="prod-eyebrow">Offload measured</div>
           <div className="mono" style={{ fontSize: 30, fontWeight: 700 }}>
-            {b.measured_offload !== null ? `${fmtNum(b.measured_offload, 1)}%` : "—"}
+            {/* Only against this patient's own weight, and not while calibrating:
+                the offloads the calibration stops at are not shown. */}
+            {here && !running && b.measured_offload !== null ? `${fmtNum(b.measured_offload, 1)}%` : "—"}
           </div>
         </div>
-        <div>
-          <div className="prod-eyebrow">Chamber</div>
-          <div className="mono" style={{ fontSize: 22 }}>
-            {b.gauge_psi !== null ? b.gauge_psi.toFixed(3) : "—"}
-            <span style={{ fontSize: 13, color: "var(--muted)" }}>
-              {targetPsi !== null ? ` / ${targetPsi.toFixed(3)} psi` : " psi"}
-            </span>
-          </div>
-        </div>
-        <div>
-          <div className="prod-eyebrow">Pump</div>
-          <div className="mono" style={{ fontSize: 22 }}>{b.power_percent}%</div>
-        </div>
-        <div style={{ marginLeft: "auto", display: "grid", gap: 10, justifyItems: "end" }}>
+        <div style={{ marginLeft: "auto", display: "grid", gap: 8, justifyItems: "end" }}>
           <span className="mono" style={{
             fontSize: 13, padding: "5px 10px", borderRadius: 999,
             border: `1px solid ${status.tone}`, color: status.tone,
           }}>{status.text}</span>
+          {/* For testing, not for the therapist: kept small. */}
+          <span className="muted mono" style={{ fontSize: 12 }}>
+            chamber {b.gauge_psi !== null ? b.gauge_psi.toFixed(3) : "—"}
+            {targetPsi !== null ? ` / ${targetPsi.toFixed(3)}` : ""} psi · pump {b.power_percent}%
+          </span>
           {/* Always within reach while air is going in, wherever the operator
               has scrolled to: the service screen's big PUMP OFF, here. */}
           {b.power_percent > 0 && !running && (
@@ -356,9 +368,8 @@ export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStar
       <div className="prod-card">
         <div className="prod-eyebrow">1 · Calibrate for this patient</div>
         <p className="muted" style={{ marginTop: 4, maxWidth: 680 }}>
-          Zip the patient in and have them stand still in the middle of the deck. The console
-          measures how much chamber pressure lifts how much of <em>this</em> patient's weight.
-          About a minute and a half.
+          Zip the patient in, stand them still in the middle of the deck, hands off the rails.
+          About a minute.
         </p>
         <div style={{ display: "flex", gap: 12, alignItems: "center", marginTop: 10, flexWrap: "wrap" }}>
           {running ? (
@@ -374,7 +385,7 @@ export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStar
           {running && cal && <span className="muted mono">{fmtNum(cal.elapsed_s, 0)} s</span>}
           {chamberFull && (
             <span className="muted" style={{ fontSize: 13 }}>
-              {here ? "Calibrate again" : "Calibrate"} is available once the chamber has emptied.
+              Emptying the chamber first — about {emptyInS} s.
             </span>
           )}
         </div>
@@ -385,36 +396,49 @@ export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStar
           </div>
         )}
         {m && !running && (
-          <div style={{ marginTop: 18, display: "grid", gap: 12 }}>
-            <div style={{ fontSize: 16 }}>
-              <strong style={{ color: "var(--ok, #3ecf8e)" }}>Calibrated.</strong>{" "}
-              Offloads up to <strong>{fmtNum(m.max_offload_percent, 0)}%</strong> are available
-              for this patient ({fmtNum(m.baseline_kg, 1)} kg).
+          <div style={{ marginTop: 14, display: "grid", gap: 10 }}>
+            <div style={{ fontSize: 16, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <span style={{ color: "var(--ok, #3ecf8e)", display: "inline-flex" }}><Icon name="check" size={20} /></span>
+              <span>
+                <strong>Calibrated for this patient</strong> ({fmtNum(m.baseline_kg, 1)} kg).
+              </span>
             </div>
-            <div style={{ display: "flex", gap: 24, flexWrap: "wrap", alignItems: "center" }}>
-              <Line m={m} />
-              <div style={{ minWidth: 260 }}>
-                <table className="prod-table" style={{ width: "100%", fontSize: 14 }}>
-                  <thead>
-                    <tr><th style={{ textAlign: "left" }}>Aimed for</th><th>Reached</th><th>Pressure</th><th>Pump</th></tr>
-                  </thead>
-                  <tbody className="mono">
-                    {m.points.slice(1).map((p, i) => (
-                      <tr key={i}>
-                        <td>{fmtNum((cal?.targets ?? DEFAULT_TARGETS)[i] ?? p.offload_percent, 0)}%</td>
-                        <td style={{ textAlign: "center" }}>{fmtNum(p.offload_percent, 1)}%</td>
-                        <td style={{ textAlign: "center" }}>{p.gauge_psi.toFixed(3)} psi</td>
-                        <td style={{ textAlign: "center" }}>{p.power_percent}%</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                <p className="muted mono" style={{ fontSize: 12, marginTop: 10 }}>
-                  psi = {m.slope.toFixed(5)} × offload% {m.intercept >= 0 ? "+" : "−"} {Math.abs(m.intercept).toFixed(4)}
-                  {" "}· R² {m.quality.r_squared.toFixed(4)}
-                </p>
+            {recordKg !== null && recordKg > 0 && Math.abs(m.baseline_kg - recordKg) > WEIGHT_AGREE_KG && (
+              <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
+                The deck read {fmtNum(m.baseline_kg, 1)} kg at calibration; the Weight step
+                recorded {fmtNum(recordKg, 1)} kg. Offload is measured against {fmtNum(m.baseline_kg, 1)} kg.
+              </p>
+            )}
+            <button className="prod-link" style={{ justifySelf: "start" }} aria-expanded={details}
+                    onClick={() => setDetails((d) => !d)}>
+              {details ? "Hide details" : "Show details"}
+            </button>
+            {details && (
+              <div style={{ display: "flex", gap: 24, flexWrap: "wrap", alignItems: "center" }}>
+                <Line m={m} />
+                <div style={{ minWidth: 260 }}>
+                  <table className="prod-table" style={{ width: "100%", fontSize: 14 }}>
+                    <thead>
+                      <tr><th style={{ textAlign: "left" }}>Aimed for</th><th>Reached</th><th>Pressure</th><th>Pump</th></tr>
+                    </thead>
+                    <tbody className="mono">
+                      {m.points.slice(1).map((p, i) => (
+                        <tr key={i}>
+                          <td>{fmtNum((cal?.targets ?? DEFAULT_TARGETS)[i] ?? p.offload_percent, 0)}%</td>
+                          <td style={{ textAlign: "center" }}>{fmtNum(p.offload_percent, 1)}%</td>
+                          <td style={{ textAlign: "center" }}>{p.gauge_psi.toFixed(3)} psi</td>
+                          <td style={{ textAlign: "center" }}>{p.power_percent}%</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <p className="muted mono" style={{ fontSize: 12, marginTop: 10 }}>
+                    psi = {m.slope.toFixed(5)} × offload% {m.intercept >= 0 ? "+" : "−"} {Math.abs(m.intercept).toFixed(4)}
+                    {" "}· R² {m.quality.r_squared.toFixed(4)} · up to {fmtNum(m.max_offload_percent, 0)}%
+                  </p>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         )}
       </div>

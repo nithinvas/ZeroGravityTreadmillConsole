@@ -9,11 +9,14 @@ on a rig with a person in it.
 
 The shape of the run:
 
-    TARE -> SEAT -> RELAX -> BASELINE -> HOLD(each point) -> DONE
+    TARE (+ weigh) -> SEAT -> HOLD(each point) -> DONE
 
-`BASELINE` is also the mapping's 0% point -- free, exact, and the reason the
-sweep only ever climbs afterwards. Taking it last instead would mean waiting
-out the leak twice, which cost 11 seconds of nothing in simulation.
+The patient is weighed during the tare, while the chamber is still empty
+because nothing has inflated it yet. That weight is also the mapping's 0%
+point. It used to be taken after seating, which meant a RELAX phase waiting
+10-25 s for the chamber to empty first; weighing before any air goes in
+removes that wait entirely. BASELINE remains only as a fallback for a patient
+who moved during the tare window.
 
 Each point is reached by driving the **deck weight** to the target and holding
 it there, rather than ramping past a threshold and recovering. The loop
@@ -48,7 +51,13 @@ from treadmill.bws.pid import PI
 DEFAULT_POINTS: tuple[float, ...] = (30.0, 55.0, 70.0)
 
 #: Offload aimed at while the shorts are seating, as a fraction.
-SEAT_OFFLOAD = 0.50
+#:
+#: Below the first reading, so the run goes straight on into it from
+#: underneath. It was 50%, when seating was followed by emptying the chamber;
+#: with that wait gone, a 50% seat would make the 30% reading come down to its
+#: target while every other point -- and every therapy hold -- comes up to
+#: one, and a harness need not sit the same way both ways.
+SEAT_OFFLOAD = 0.25
 #: Seat is done anywhere within this of its target. Its job is to pull the
 #: shorts taut, not to land on a number, and a PI approaching from below can
 #: take a long time to cross the last half-point.
@@ -88,8 +97,6 @@ NOMINAL_POWER_PER_OFFLOAD = 0.5
 #: from above is how feet leave the deck.
 RESTART_FRACTION = 0.7
 SEAT_HOLD_S = 3.0
-#: Pressure under this counts as back down after seating.
-SETTLED_PSI = 0.005
 
 TARE_S = 2.0
 #: The deck's own stability window. Matching `Weighing.WINDOW_US`.
@@ -117,7 +124,6 @@ MAX_RETRIES_PER_POINT = 3
 POINT_TIMEOUT_S = 60.0
 RUN_TIMEOUT_S = 420.0
 SEAT_TIMEOUT_S = 90.0
-RELAX_TIMEOUT_S = 90.0
 #: Standing still for a weight takes seconds. Waiting minutes for it means
 #: something is wrong that more waiting will not fix.
 BASELINE_TIMEOUT_S = 45.0
@@ -153,25 +159,12 @@ BASELINE_MAX_DRIFT_KG = 1.0
 #: it is the line below which the deck is obviously carrying no one.
 MIN_BASELINE_KG = 20.0
 
-#: The chamber must be this close to empty, averaged over the stillness
-#: window, before a standing weight counts as the full body weight.
-#:
-#: RELAX hands over at SETTLED_PSI, while the chamber still carries a little
-#: of the patient, and the deck's two-second mean still holds the tail of the
-#: deflation. In simulation that read the baseline 0.72% low, which shifts
-#: every offload figure after it -- in calibration and in every therapy hold --
-#: by about the same, and shows up in a linearity study as a false intercept.
-#: At 0.002 psi the bias is under 0.2% across seal variation, for two to four
-#: seconds more; 0.003 left it at 0.57%, and tighter bought nothing. Only a
-#: sensor that has drifted since the tare could keep it out of reach, and
-#: BASELINE_TIMEOUT_S catches that honestly.
-BASELINE_MAX_PSI = 0.002
 
 
 class CalPhase(StrEnum):
     TARE = "tare"
     SEAT = "seat"
-    RELAX = "relax"
+    RELAX = "relax"           # no longer entered; kept so old saved runs still read
     BASELINE = "baseline"
     HOLD = "hold"
     DONE = "done"
@@ -363,14 +356,28 @@ class CalibrationRun:
         in_phase = now - self._phase_started_s
 
         if self.phase is CalPhase.TARE:
+            # The chamber is empty -- nothing has inflated it yet -- so this is
+            # also the moment to weigh the patient. Weighing used to wait until
+            # after seating, which meant waiting 10-25 s for the chamber to
+            # empty again first; here it costs nothing.
             self._ambient_total += obs.gauge_psi
             self._ambient_n += 1
+            if obs.deck_kg is not None and self._deck_held_still(now, obs.deck_kg):
+                if self._inside_since_s is None:
+                    self._inside_since_s = now
+            else:
+                self._inside_since_s = None
             if in_phase >= TARE_S:
                 self.ambient_psi = self._ambient_total / max(1, self._ambient_n)
-                self._enter(CalPhase.SEAT, now,
-                            "Inflating so the shorts seat. Stand still and hold the rails lightly.")
+                steady = (self._inside_since_s is not None
+                          and now - self._inside_since_s >= HOLD_S - 0.15)
+                if steady:
+                    return self._record_baseline(now, obs)
+                self._enter(CalPhase.BASELINE, now,
+                            "Stand still, hands off the rails. Measuring your full weight.")
             return Action(power_percent=0,
-                          prompt="Measuring the resting pressure. Do not touch the chamber.")
+                          prompt="Getting ready. Stand still, hands off the rails, "
+                                 "and do not lean on the shorts.")
 
         if self.phase is CalPhase.SEAT:
             if obs.deck_kg is None:
@@ -380,11 +387,7 @@ class CalibrationRun:
                     "The chamber would not inflate enough to seat the shorts. Check the "
                     "zip is fully closed and the pump is running."
                 )
-            # The baseline is not known yet, so seat against the weight we can
-            # see falling rather than a percentage.
-            if self.baseline_kg == 0.0:
-                self.baseline_kg = obs.deck_kg          # provisional, refined later
-            lifted = 1.0 - (obs.deck_kg / self.baseline_kg if self.baseline_kg else 1.0)
+            lifted = 1.0 - obs.deck_kg / self.baseline_kg
 
             if not self._slack_done:
                 if obs.gauge_psi - self.ambient_psi < SEATED_PSI:
@@ -402,29 +405,20 @@ class CalibrationRun:
                 if self._inside_since_s is None:
                     self._inside_since_s = now
                 if now - self._inside_since_s >= SEAT_HOLD_S:
-                    self.baseline_kg = 0.0              # measured properly at BASELINE
-                    self._enter(CalPhase.RELAX, now, "Letting the chamber back down.")
-                    self.power = 0
-                    return Action(power_percent=0, prompt=self.prompt)
+                    # Straight on to the readings: the weight was taken before
+                    # any air went in, so there is nothing to empty the
+                    # chamber for. The first point is just above the seat.
+                    self._enter(CalPhase.HOLD, now, self._hold_prompt())
+                    changed = self._drive(now, self.targets[0], lifted * 100.0)
+                    return Action(power_percent=changed, prompt=self.prompt)
             else:
                 self._inside_since_s = None
             changed = self._drive(now, SEAT_OFFLOAD * 100.0, lifted * 100.0)
             return Action(power_percent=changed)
 
-        if self.phase is CalPhase.RELAX:
-            if in_phase > RELAX_TIMEOUT_S:
-                return self._fail(
-                    "The chamber did not empty. It may be sealed shut, or the leak path "
-                    "is blocked -- release it by hand before trying again."
-                )
-            # Relative to this run's tare, like every pressure threshold here: an
-            # aged console tare leaves the resting gauge a few thousandths off.
-            if obs.gauge_psi - self.ambient_psi <= SETTLED_PSI:
-                self._enter(CalPhase.BASELINE, now,
-                            "Stand still. Measuring your full weight.")
-            return Action(power_percent=0)
-
         if self.phase is CalPhase.BASELINE:
+            # Only when the patient was moving during the zeroing window. The
+            # pump has not run, so there is still nothing to wait for but them.
             if obs.deck_kg is None:
                 return self._fail("The deck is not weighing, so offload cannot be measured.")
             if in_phase > BASELINE_TIMEOUT_S:
@@ -432,35 +426,15 @@ class CalibrationRun:
                     "The weight on the deck would not hold still long enough to "
                     "measure. Have the patient stand square with both feet on the "
                     "deck and their hands off the rails, then start again.")
-            self._pressures = [(t, g) for t, g in self._pressures if now - t <= HOLD_S]
-            self._pressures.append((now, obs.gauge_psi - self.ambient_psi))
-            emptied = (sum(g for _, g in self._pressures) / len(self._pressures)
-                       <= BASELINE_MAX_PSI)
-            still = self._deck_held_still(now, obs.deck_kg)
-            if not emptied:
+            if not self._deck_held_still(now, obs.deck_kg):
                 self._inside_since_s = None
-                return Action(prompt="Letting the chamber finish emptying.")
-            if not still:
-                self._inside_since_s = None
-                return Action(prompt="Please stand still — measuring your full weight.")
+                return Action(power_percent=0,
+                              prompt="Please stand still — measuring your full weight.")
             if self._inside_since_s is None:
                 self._inside_since_s = now
             if now - self._inside_since_s < HOLD_S:
-                return Action()
-            # The mean of the window, not the last sample: the window is what
-            # was judged steady, so it is what should be recorded.
-            measured = self._held_mean() or obs.deck_kg
-            if measured < MIN_BASELINE_KG:
-                return self._fail(
-                    f"The deck is only carrying {measured:.1f} kg, which is too "
-                    f"little to be the patient's weight. Check that they are "
-                    f"standing on the deck with both feet, then start again.")
-            self.baseline_kg = measured
-            self.points.append(OffloadPoint(
-                offload_percent=0.0, gauge_psi=0.0, power_percent=0,
-                deck_kg=self.baseline_kg, at_s=round(self._elapsed(now), 1)))
-            self._enter(CalPhase.HOLD, now, self._hold_prompt())
-            return Action()
+                return Action(power_percent=0)
+            return self._record_baseline(now, obs)
 
         if self.phase is CalPhase.HOLD:
             return self._hold(obs, now, in_phase)
@@ -469,10 +443,39 @@ class CalibrationRun:
 
     # ---- the per-point loop ----------------------------------------------
 
+    def start_seated(self, baseline_kg: float) -> None:
+        """Begin at SEAT with a weight already known -- "Calibrate again".
+
+        The controller's tare is reused, so this run's zero is the controller's
+        own (gauge already relative to it).
+        """
+        self.baseline_kg = baseline_kg
+        self.ambient_psi = 0.0
+        self.points = [OffloadPoint(offload_percent=0.0, gauge_psi=0.0, power_percent=0,
+                                    deck_kg=baseline_kg, at_s=0.0)]
+        self.phase = CalPhase.SEAT
+        self.prompt = "Fitting the shorts. Stand still and hold the rails lightly."
+
+    def _record_baseline(self, now: float, obs: Observation) -> Action:
+        """The patient's full weight, from the window just judged steady."""
+        measured = self._held_mean() or obs.deck_kg or 0.0
+        if measured < MIN_BASELINE_KG:
+            return self._fail(
+                f"The deck is only carrying {measured:.1f} kg, which is too "
+                f"little to be the patient's weight. Check that they are "
+                f"standing on the deck with both feet, then start again.")
+        self.baseline_kg = measured
+        self.points.append(OffloadPoint(
+            offload_percent=0.0, gauge_psi=0.0, power_percent=0,
+            deck_kg=self.baseline_kg, at_s=round(self._elapsed(now), 1)))
+        self._enter(CalPhase.SEAT, now,
+                    "Fitting the shorts. Stand still and hold the rails lightly.")
+        return Action(power_percent=0, prompt=self.prompt)
+
     def _hold_prompt(self) -> str:
-        target = self.target_percent
-        return (f"Taking {target:.0f}% off your weight. Stand still."
-                if target is not None else "")
+        # The offloads it stops at are not the patient's business, nor the
+        # therapist's: the screen shows the readings as one progress bar.
+        return "Calibrating. Stand still and hold the rails lightly."
 
     def _ramp_slack(self, now: float) -> Action:
         """Seat's first stage: a slow, steady rise while the shorts take up slack."""

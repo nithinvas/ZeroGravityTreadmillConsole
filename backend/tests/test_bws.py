@@ -306,7 +306,7 @@ def test_an_aborted_run_cuts_the_pump():
 def test_every_phase_is_timed_so_a_live_run_can_be_tuned():
     rig = Rig()
     run = rig.run_sweep(CalibrationRun())
-    assert set(run.timings) >= {"tare", "seat", "relax", "baseline", "hold"}
+    assert set(run.timings) >= {"tare", "seat", "hold"}
 
 
 # ---- the controller, and the things that stop the pump -------------------
@@ -609,7 +609,7 @@ async def test_a_finished_run_is_written_to_disk_with_its_trace(tmp_path):
     assert saved["phase"] == "done"
     assert len(saved["points"]) == 4
     assert saved["mapping"]["quality"]["ok"]
-    assert set(saved["timings"]) >= {"tare", "seat", "relax", "baseline", "hold"}
+    assert set(saved["timings"]) >= {"tare", "seat", "hold"}
     assert len(saved["trace"]["rows"]) > 100
     assert saved["trace"]["columns"] == ["t_s", "gauge_psi", "power_percent", "deck_kg"]
 
@@ -820,9 +820,7 @@ def test_real_movement_is_still_refused_however_the_flag_reads() -> None:
 
 def test_small_wander_is_averaged_rather_than_waited_out() -> None:
     # Half a kilogram is inside tolerance, so the run should take the weight
-    # instead of standing there asking for better. The figure lands a little
-    # under body weight because RELAX leaves up to SETTLED_PSI of lift on the
-    # chamber, which is a separate known bias and not what this is testing.
+    # instead of standing there asking for better.
     rig = Rig()
     rig.sway_kg = 0.6
     run = rig.run_sweep(CalibrationRun(), stable=False)
@@ -1081,3 +1079,76 @@ async def test_ending_the_session_forgets_the_calibration() -> None:
     assert h.controller.mapping is None
     assert h.controller.power == 0
     assert h.controller.state is BwsState.IDLE
+
+
+# ---- weighing before any air goes in ----------------------------------------
+#
+# The patient is weighed in the same two seconds as the tare, while the chamber
+# is still empty. Weighing after seating meant waiting 10-25 s for the chamber
+# to empty again first.
+
+
+def test_the_patient_is_weighed_during_the_tare_and_the_chamber_never_empties() -> None:
+    rig = Rig()
+    run = rig.run_sweep(CalibrationRun(), stable=True)
+
+    assert run.phase is CalPhase.DONE, run.error
+    assert "relax" not in run.timings and "baseline" not in run.timings
+    # No air in the chamber when weighed, so no lift hiding in the figure.
+    assert run.baseline_kg == pytest.approx(100.0, abs=0.3)
+    assert run.points[0].at_s <= 3.0
+
+
+def test_a_patient_who_moves_while_zeroing_is_weighed_once_they_stand_still() -> None:
+    rig = Rig()
+    rig.sway_kg = 3.0                    # shifting about: well past the tolerance
+    run = CalibrationRun()
+    for _ in range(int(4.0 / 0.1)):      # the tare window and a little after
+        action = run.step(rig.observe())
+        if action.power_percent is not None:
+            rig.chamber.set_power(action.power_percent)
+        rig.chamber.advance(0.1)
+        rig.now += 0.1
+    assert run.phase is CalPhase.BASELINE
+    assert run.power == 0                 # nothing inflates until they are weighed
+
+    rig.sway_kg = 0.0
+    run = rig.run_sweep(run, stable=True)
+    assert run.phase is CalPhase.DONE, run.error
+    assert run.baseline_kg == pytest.approx(100.0, abs=0.5)
+
+
+@pytest.mark.asyncio
+async def test_calibrating_again_reuses_the_recent_tare_and_weight() -> None:
+    # Right after holding an offload the chamber is full. A fresh tare would
+    # have to wait for it to empty; minutes later, the same patient, it need not.
+    h = Harness()
+    await h.advance(1.0)
+    await h.controller.start_calibration(retare=True)
+    await h.advance(200.0)
+    first = h.controller.mapping
+    assert first is not None, h.controller.run and h.controller.run.error
+    await h.controller.set_offload(40.0)
+    await h.advance(20.0)
+    assert h.controller.gauge_psi > 0.05
+
+    await h.controller.start_calibration(retare=True, reuse=True)
+    assert h.controller.state is BwsState.CALIBRATING          # no taring, no waiting
+    assert h.controller.run.baseline_kg == first.baseline_kg
+    await h.advance(200.0)
+    assert h.controller.mapping is not None, h.controller.run.error
+
+
+@pytest.mark.asyncio
+async def test_a_first_calibration_waits_for_the_chamber_to_empty_and_says_how_long() -> None:
+    h = Harness()
+    await h.advance(1.0)
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.manual_power(30)
+    await h.advance(10.0)
+    await h.controller.manual_power(0)
+    await h.advance(0.5)
+
+    with pytest.raises(BwsError, match=r"empties by itself in about \d+ s"):
+        await h.controller.start_calibration(retare=True)

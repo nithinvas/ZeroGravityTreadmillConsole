@@ -465,7 +465,8 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
         <div className="prod-wizard-body">
           {caps.body_weight_support && (
             <MachineOffload snapshot={snapshot} bws={bws} setBws={setBws}
-              calStartedAt={calStartedAt} setCalStartedAt={setCalStartedAt} />
+              calStartedAt={calStartedAt} setCalStartedAt={setCalStartedAt}
+              recordKg={bodyWeight > 0 ? bodyWeight : null} />
           )}
           {!caps.body_weight_support && (
             <div className="prod-error" style={{ background: "rgba(245,176,65,.08)", borderColor: "rgba(245,176,65,.4)", color: "var(--warn)" }}>

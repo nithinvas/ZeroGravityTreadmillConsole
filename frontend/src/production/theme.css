@@ -550,3 +550,10 @@
 .prod-table th { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
                  color: var(--muted); padding: 0 8px 6px; }
 .prod-table td { padding: 6px 8px; border-top: 1px solid var(--line); }
+
+/* A text button: secondary actions that should not compete with the main one. */
+.prod-link { background: none; border: none; padding: 4px 0; color: var(--accent);
+             font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
+/* The reading being taken now, in the calibration progress bar. */
+@keyframes prod-pulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+.prod-pulse { animation: prod-pulse 1.4s ease-in-out infinite; }

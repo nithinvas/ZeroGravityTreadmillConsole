@@ -132,6 +132,9 @@ class CalibrateRequest(BaseModel):
     #: Take a fresh tare first. The session wizard does; the service console,
     #: which has its own Tare button, need not.
     retare: bool = False
+    #: With retare: "Calibrate again" for the same patient may reuse a recent
+    #: tare and weight instead of waiting for the chamber to empty.
+    reuse: bool = False
 
 
 class HeightRequest(BaseModel):
@@ -474,7 +477,7 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
     async def bws_calibrate(body: CalibrateRequest | None = None) -> dict[str, Any]:
         points = tuple(sorted(body.points)) if body and body.points else None
         return await _bws(console.bws.start_calibration(
-            points, retare=bool(body and body.retare)))
+            points, retare=bool(body and body.retare), reuse=bool(body and body.reuse)))
 
     @app.post("/api/bws/calibrate/abort")
     async def bws_calibrate_abort() -> dict[str, Any]:

@@ -138,54 +138,85 @@ describe("the step itself", () => {
   });
 });
 
-describe("the calibration, as steps the operator can follow", () => {
+describe("the calibration, as three stages the operator can follow", () => {
   const progress = (over: object) => ({
     phase: "seat", prompt: "", point_index: 0, points_total: 4, targets: [30, 55, 70],
     target_percent: null, power_percent: 0, baseline_kg: null, retries: 0, error: "",
     elapsed_s: 10, timings: {}, recorded: [], ...over,
   });
+  const base = { offload_percent: 0, gauge_psi: 0, power_percent: 0, deck_kg: 74.8, at_s: 2 };
 
-  it("lists every step before it starts, so nobody is surprised by the pump", () => {
+  it("lists the three stages before it starts, and no offload percentages", () => {
     const steps = calibrationSteps({ ...BWS_CALIBRATED, mapping: null, calibration: null }, false);
-    expect(steps.map((s) => s.title)).toEqual([
-      "Zero the pressure sensor", "Seat the shorts", "Empty the chamber", "Weigh the patient",
-      "Reading at 30% offload", "Reading at 55% offload", "Reading at 70% offload", "Fit the line",
-    ]);
+    expect(steps.map((s) => s.title)).toEqual(["Getting ready", "Fitting the shorts", "Calibrating"]);
     expect(steps.every((s) => s.state === "todo")).toBe(true);
+    expect(JSON.stringify(steps)).not.toMatch(/\d+%/);
   });
 
-  it("marks where it is, and what the earlier steps found", () => {
+  it("is getting ready while the sensor is zeroed and the patient weighed", () => {
+    const b = { ...BWS_CALIBRATED, mapping: null, state: "taring" as const, calibration: null };
+    expect(calibrationSteps(b, false).map((s) => s.state)).toEqual(["now", "todo", "todo"]);
+  });
+
+  it("fills the progress bar one reading at a time", () => {
     const b = { ...BWS_CALIBRATED, mapping: null, state: "calibrating" as const,
-      calibration: progress({ phase: "hold", point_index: 1, target_percent: 55, baseline_kg: 74.8,
-        recorded: [
-          { offload_percent: 0, gauge_psi: 0, power_percent: 0, deck_kg: 74.8, at_s: 30 },
-          { offload_percent: 31.0, gauge_psi: 0.1477, power_percent: 12, deck_kg: 51.6, at_s: 48 },
-        ] }) };
+      calibration: progress({ phase: "hold", point_index: 1, baseline_kg: 74.8,
+        recorded: [base, { ...base, offload_percent: 31.0, gauge_psi: 0.1477, power_percent: 12 }] }) };
     const steps = calibrationSteps(b, false);
-    expect(steps.map((s) => s.state)).toEqual(
-      ["done", "done", "done", "done", "done", "now", "todo", "todo"]);
-    expect(steps[3].result).toBe("74.8 kg");
-    expect(steps[4].result).toBe("31.0% at 0.148 psi");
+    expect(steps.map((s) => s.state)).toEqual(["done", "done", "now"]);
+    expect(steps[0].result).toBe("74.8 kg");
+    expect(steps[2].progress).toEqual({ done: 1, total: 3 });
   });
 
-  it("shows everything done, with the fit, once this patient's line is in", () => {
+  it("shows everything done once this patient's line is in", () => {
     const steps = calibrationSteps(calibratedAt("2026-11-14T11:01:30Z"), true);
     expect(steps.every((s) => s.state === "done")).toBe(true);
-    expect(steps[7].result).toMatch(/R²/);
   });
 
-  it("shows which step a failed calibration stopped at", () => {
-    const b = { ...BWS_CALIBRATED, mapping: null, state: "idle" as const,
-      calibration: progress({ phase: "failed", error: "The patient would not stand still.",
-        recorded: [{ offload_percent: 0, gauge_psi: 0, power_percent: 0, deck_kg: 74.8, at_s: 30 }] }) };
-    const steps = calibrationSteps(b, false);
-    expect(steps[4].state).toBe("failed");
+  it("shows which stage a failed calibration stopped at", () => {
+    const failedIn = (over: object) => calibrationSteps({ ...BWS_CALIBRATED, mapping: null,
+      state: "idle" as const, calibration: progress({ phase: "failed", error: "x", ...over }) }, false)
+      .findIndex((s) => s.state === "failed");
+    expect(failedIn({ recorded: [] })).toBe(0);                                  // weighing
+    expect(failedIn({ recorded: [base], timings: { tare: 2 } })).toBe(1);         // the shorts
+    expect(failedIn({ recorded: [base], timings: { tare: 2, seat: 12 } })).toBe(2); // the readings
   });
 
-  it("shows no finding on a step that has not finished", () => {
-    // The run carries a provisional weight while still seating the shorts.
+  it("shows no finding on a stage that has not finished", () => {
+    // The run carries a provisional weight while still zeroing.
     const b = { ...BWS_CALIBRATED, mapping: null, state: "calibrating" as const,
-      calibration: progress({ phase: "seat", baseline_kg: 75.0 }) };
-    expect(calibrationSteps(b, false)[3].result).toBeUndefined();
+      calibration: progress({ phase: "tare", baseline_kg: 75.0 }) };
+    expect(calibrationSteps(b, false)[0].result).toBeUndefined();
+  });
+});
+
+describe("calibrating again", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      sent.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
+      return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
+    }) as unknown as typeof fetch);
+    sent = [];
+  });
+  let sent: { url: string; body: unknown }[] = [];
+
+  it("reuses this patient's zero and weight, so it does not wait for the chamber", async () => {
+    const held = { ...calibratedAt("2026-11-14T11:01:30Z"), state: "holding" as const,
+      target_offload: 40, settled: true, gauge_psi: 0.21 };
+    render(<MachineOffload snapshot={snap(held)} bws={40}
+      setBws={() => {}} calStartedAt={T0} setCalStartedAt={() => {}} />);
+    const again = screen.getByRole("button", { name: /calibrate again/i });
+    expect(again).toBeEnabled();
+    fireEvent.click(again);
+    await vi.waitFor(() => expect(sent.some((c) => c.url.includes("/api/bws/calibrate"))).toBe(true));
+    expect(sent.find((c) => c.url.includes("/api/bws/calibrate"))!.body)
+      .toMatchObject({ retare: true, reuse: true });
+  });
+
+  it("a first calibration with air in the chamber says how long to wait", () => {
+    render(<MachineOffload snapshot={snap({ ...BWS_CALIBRATED, mapping: null, gauge_psi: 0.2 })} bws={0}
+      setBws={() => {}} calStartedAt={null} setCalStartedAt={() => {}} />);
+    expect(screen.getByRole("button", { name: /^calibrate$/i })).toBeDisabled();
+    expect(screen.getByText(/emptying the chamber first — about \d+ s/i)).toBeInTheDocument();
   });
 });
