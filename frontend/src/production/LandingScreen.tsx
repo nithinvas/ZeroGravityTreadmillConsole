@@ -31,28 +31,38 @@ interface Tile {
   needsSignIn: boolean;
   /** What a signed-in person's role has to allow. Absent means anyone. */
   needs?: Action;
+  /** Drawn as a big tile. Treadmill Settings is the gear beside START instead. */
+  tile: boolean;
 }
 
 const TILES: Tile[] = [
   { id: "new-session", title: "New Session", sub: "Register or pick a patient",
-    icon: "plus", needsSignIn: true, needs: "run-sessions" },
+    icon: "plus", needsSignIn: true, needs: "run-sessions", tile: true },
   // The same records the Patients tile reads, arranged by session rather than
   // by person. Gating one and not the other would be arbitrary.
   { id: "archive", title: "Archive", sub: "Every session this machine has run",
-    icon: "archive", needsSignIn: false },
+    icon: "archive", needsSignIn: false, tile: true },
   // Reading a patient's history is not the same as acting on the machine, and
   // a therapist looking up "how did she do last week?" between patients should
   // not have to stop and type a PIN. Nothing here changes anything.
   { id: "patients", title: "Patients", sub: "Records, history and progress",
-    icon: "person", needsSignIn: false },
+    icon: "person", needsSignIn: false, tile: true },
   // Everything behind this changes how the machine behaves or what it
   // measures -- calibration above all -- so it asks for a PIN like starting a
   // session does. "Connect the belt over Bluetooth" named one thing in there
   // and hid the rest.
   { id: "treadmill", title: "Treadmill Settings",
     sub: "Calibration, belt pairing, deck height and diagnostics",
-    icon: "settings", needsSignIn: true, needs: "treadmill-settings" },
+    icon: "settings", needsSignIn: true, needs: "treadmill-settings", tile: false },
 ];
+
+/**
+ * The three big tiles, left to right. A therapist's day is these three:
+ * start a session, look someone up, look a session up. Treadmill Settings --
+ * calibration, pairing, diagnostics -- is a technician's door, so it is the
+ * gear in the bottom row instead of a quarter of the screen.
+ */
+const TILE_ORDER: Destination[] = ["new-session", "patients", "archive"];
 
 /** Whether reaching `where` means saying who you are first. */
 export function needsSignIn(where: Destination): boolean {
@@ -78,11 +88,12 @@ export function LandingScreen({ snapshot, staff, onGo, onQuickStart, onSignIn, o
 }) {
   const state = readiness(snapshot);
   const blocked = state?.severity === "bad";
+  const settingsBarred = staff !== null && !can(staff, "treadmill-settings");
 
   return (
     <div className="prod-landing">
       <div className="prod-landing-tiles">
-        {TILES.map((t) => {
+        {TILE_ORDER.map((id) => TILES.find((t) => t.id === id)!).map((t) => {
           // Signed in but the wrong job for it: say whose job it is rather than
           // letting somebody tap a tile that will only refuse them.
           const barred = staff !== null && t.needs !== undefined && !can(staff, t.needs);
@@ -124,6 +135,11 @@ export function LandingScreen({ snapshot, staff, onGo, onQuickStart, onSignIn, o
           onClick={onQuickStart}>
           START
           <small>{blocked ? "Not ready" : "Quick session, no record kept"}</small>
+        </button>
+
+        <button className="prod-icon-btn" title={settingsBarred ? WHO_CAN["treadmill-settings"] : "Treadmill settings"}
+          aria-label="Treadmill settings" disabled={settingsBarred} onClick={() => onGo("treadmill")}>
+          <Icon name="settings" size={22} />
         </button>
       </div>
     </div>

@@ -429,12 +429,13 @@
 .prod-landing-tiles {
   flex: 1; min-height: 0;
   display: grid; gap: clamp(14px, 2vw, 22px);
-  grid-template-columns: repeat(2, 1fr); grid-template-rows: repeat(2, 1fr);
+  grid-template-columns: repeat(3, 1fr); grid-template-rows: 1fr;
 }
 
 .prod-tile {
-  position: relative; display: flex; align-items: center; gap: 22px;
-  padding: clamp(18px, 3vw, 34px); text-align: left; cursor: pointer;
+  position: relative; display: flex; flex-direction: column; justify-content: center;
+  align-items: center; gap: clamp(16px, 2.4vw, 28px);
+  padding: clamp(18px, 3vw, 34px); text-align: center; cursor: pointer;
   background: linear-gradient(160deg, var(--panel-2), var(--panel));
   border: 1px solid var(--line); border-radius: 18px; color: var(--fg);
   font: inherit; transition: border-color .12s, transform .12s;
@@ -444,12 +445,12 @@
 
 .prod-tile-icon {
   display: grid; place-items: center; flex: none;
-  width: clamp(54px, 7vw, 76px); height: clamp(54px, 7vw, 76px);
+  width: clamp(76px, 9vw, 112px); height: clamp(76px, 9vw, 112px);
   border-radius: 50%; background: var(--fg); color: var(--bg);
   font-size: clamp(26px, 3.4vw, 38px); line-height: 1;
 }
 
-.prod-tile-text { display: grid; gap: 4px; min-width: 0; }
+.prod-tile-text { display: grid; gap: 6px; min-width: 0; justify-items: center; }
 .prod-tile-text strong { font-size: clamp(19px, 2.3vw, 27px); font-weight: 700; }
 .prod-tile-text small { color: var(--muted); font-size: clamp(12px, 1.3vw, 14px); }
 
