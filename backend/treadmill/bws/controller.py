@@ -510,6 +510,10 @@ class BwsController:
         self.run = CalibrationRun(targets=points) if points else CalibrationRun()
         self.state = BwsState.CALIBRATING
         self.fault = ""
+        # The tare's "do not touch the shorts" otherwise stayed on screen all
+        # through seating, because a step only ever sets a prompt, never clears
+        # one.
+        self.prompt = ""
 
     async def _tick_calibration(self, now: float, reading: tuple[float, bool] | None) -> None:
         run = self.run

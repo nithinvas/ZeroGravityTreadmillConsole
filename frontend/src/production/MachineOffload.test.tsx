@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BWS_ABSENT, BWS_CALIBRATED } from "../testFixtures";
 import type { BwsState, Snapshot } from "../types";
-import { calibratedHere, MachineOffload, offloadReady } from "./MachineOffload";
+import { calibratedHere, calibrationSteps, MachineOffload, offloadReady } from "./MachineOffload";
 
 /**
  * The offload step on a machine that drives its own balloon: calibrate for the
@@ -135,5 +135,57 @@ describe("the step itself", () => {
   it("a console with no pump has nothing to calibrate", () => {
     // Guard against the step being shown without hardware.
     expect(offloadReady(BWS_ABSENT, 0, null).ok).toBe(true);
+  });
+});
+
+describe("the calibration, as steps the operator can follow", () => {
+  const progress = (over: object) => ({
+    phase: "seat", prompt: "", point_index: 0, points_total: 4, targets: [30, 55, 70],
+    target_percent: null, power_percent: 0, baseline_kg: null, retries: 0, error: "",
+    elapsed_s: 10, timings: {}, recorded: [], ...over,
+  });
+
+  it("lists every step before it starts, so nobody is surprised by the pump", () => {
+    const steps = calibrationSteps({ ...BWS_CALIBRATED, mapping: null, calibration: null }, false);
+    expect(steps.map((s) => s.title)).toEqual([
+      "Zero the pressure sensor", "Seat the shorts", "Empty the chamber", "Weigh the patient",
+      "Reading at 30% offload", "Reading at 55% offload", "Reading at 70% offload", "Fit the line",
+    ]);
+    expect(steps.every((s) => s.state === "todo")).toBe(true);
+  });
+
+  it("marks where it is, and what the earlier steps found", () => {
+    const b = { ...BWS_CALIBRATED, mapping: null, state: "calibrating" as const,
+      calibration: progress({ phase: "hold", point_index: 1, target_percent: 55, baseline_kg: 74.8,
+        recorded: [
+          { offload_percent: 0, gauge_psi: 0, power_percent: 0, deck_kg: 74.8, at_s: 30 },
+          { offload_percent: 31.0, gauge_psi: 0.1477, power_percent: 12, deck_kg: 51.6, at_s: 48 },
+        ] }) };
+    const steps = calibrationSteps(b, false);
+    expect(steps.map((s) => s.state)).toEqual(
+      ["done", "done", "done", "done", "done", "now", "todo", "todo"]);
+    expect(steps[3].result).toBe("74.8 kg");
+    expect(steps[4].result).toBe("31.0% at 0.148 psi");
+  });
+
+  it("shows everything done, with the fit, once this patient's line is in", () => {
+    const steps = calibrationSteps(calibratedAt("2026-11-14T11:01:30Z"), true);
+    expect(steps.every((s) => s.state === "done")).toBe(true);
+    expect(steps[7].result).toMatch(/R²/);
+  });
+
+  it("shows which step a failed calibration stopped at", () => {
+    const b = { ...BWS_CALIBRATED, mapping: null, state: "idle" as const,
+      calibration: progress({ phase: "failed", error: "The patient would not stand still.",
+        recorded: [{ offload_percent: 0, gauge_psi: 0, power_percent: 0, deck_kg: 74.8, at_s: 30 }] }) };
+    const steps = calibrationSteps(b, false);
+    expect(steps[4].state).toBe("failed");
+  });
+
+  it("shows no finding on a step that has not finished", () => {
+    // The run carries a provisional weight while still seating the shorts.
+    const b = { ...BWS_CALIBRATED, mapping: null, state: "calibrating" as const,
+      calibration: progress({ phase: "seat", baseline_kg: 75.0 }) };
+    expect(calibrationSteps(b, false)[3].result).toBeUndefined();
   });
 });

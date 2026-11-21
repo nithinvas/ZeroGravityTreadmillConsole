@@ -262,6 +262,7 @@ class CalibrationRun:
             "prompt": self.prompt,
             "point_index": self.index,
             "points_total": len(self.targets) + 1,   # the baseline counts
+            "targets": list(self.targets),
             "target_percent": self.target_percent,
             "power_percent": self.power,
             "baseline_kg": round(self.baseline_kg, 1) if self.baseline_kg else None,

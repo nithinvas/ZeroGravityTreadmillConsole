@@ -136,6 +136,8 @@ export interface BwsState {
     prompt: string;
     point_index: number;
     points_total: number;
+    /** The offloads it will stop at, in order. Absent from older consoles. */
+    targets?: number[];
     target_percent: number | null;
     power_percent: number;
     baseline_kg: number | null;

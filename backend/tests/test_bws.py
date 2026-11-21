@@ -1009,6 +1009,28 @@ async def test_the_wizard_calibration_takes_a_fresh_tare_then_runs() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_tares_instruction_does_not_linger_into_the_calibration() -> None:
+    # "Do not touch the shorts" stayed on screen all through seating.
+    h = Harness()
+    await h.advance(1.0)
+    await h.controller.start_calibration(retare=True)
+    assert "room" in h.controller.prompt.lower()
+    await h.advance(3.0)
+    assert h.controller.state is BwsState.CALIBRATING
+    assert "room" not in h.controller.prompt.lower()
+
+
+@pytest.mark.asyncio
+async def test_the_calibration_says_which_offloads_it_will_record() -> None:
+    # The wizard lists the steps ahead of time, so it needs the targets.
+    h = Harness()
+    await h.advance(1.0)
+    await h.controller.start_calibration(retare=True)
+    await h.advance(3.0)
+    assert h.controller.snapshot()["calibration"]["targets"] == [30.0, 55.0, 70.0]
+
+
+@pytest.mark.asyncio
 async def test_a_tare_that_fails_does_not_start_a_calibration() -> None:
     h = Harness()
     await h.advance(1.0)

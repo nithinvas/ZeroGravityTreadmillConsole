@@ -7,10 +7,12 @@
  * draws the same on every machine, whatever fonts it has.
  */
 
-export type IconName = "plus" | "search" | "archive" | "person" | "settings" | "power";
+export type IconName = "plus" | "search" | "archive" | "person" | "settings" | "power" | "check" | "cross";
 
 const PATHS: Record<IconName, React.ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
+  check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
+  cross: <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />,
   search: (
     <>
       <circle cx="11" cy="11" r="6.5" />

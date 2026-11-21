@@ -544,3 +544,8 @@
    are; the size prop is only what they start from. */
 .prod-tile-icon svg { width: 48%; height: 48%; }
 .prod-icon-btn { display: grid; place-items: center; }
+
+.prod-table { border-collapse: collapse; }
+.prod-table th { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+                 color: var(--muted); padding: 0 8px 6px; }
+.prod-table td { padding: 6px 8px; border-top: 1px solid var(--line); }
