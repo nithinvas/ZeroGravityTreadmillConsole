@@ -147,121 +147,153 @@ function SuggestionCard({ s, sources }: { s: AdvisorSuggestion; sources: Advisor
   );
 }
 
+type Topic = "progress" | "sessions" | "evidence";
+
+const TOPICS: { key: Topic; ask: string }[] = [
+  { key: "progress", ask: "Show progress" },
+  { key: "sessions", ask: "Which sessions did you use?" },
+  { key: "evidence", ask: "What is this based on?" },
+];
+
+function Bot({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="advc-msg">
+      <span className="advc-avatar" aria-hidden="true"><Icon name="spark" size={14} /></span>
+      <div className="advc-bubble">{children}</div>
+    </div>
+  );
+}
+
+function ProgressReply({ r }: { r: AdvisorReport }) {
+  if (!r.changes.length) return <p>Not enough comparable sessions to show progress yet.</p>;
+  return (
+    <>
+      <p>Comparing sessions at {r.comparison?.how ?? "the settings available"}:</p>
+      <div className="advc-grid">
+        {r.changes.map((c) => {
+          const v = VERDICT[c.verdict];
+          return (
+            <div key={c.key} className="adv-metric" title={c.why}>
+              <div className="muted" style={{ fontSize: 11.5 }}>{c.label}</div>
+              <div className="mono" style={{ fontSize: 13.5, fontWeight: 700 }}>
+                {formatValue(c.first, c.unit)} → {formatValue(c.latest, c.unit)}
+              </div>
+              <Spark series={c.series} tone={v.tone} />
+              <div style={{ fontSize: 11.5, color: v.tone, fontWeight: 600 }}>{v.word}</div>
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+function SessionsReply({ r }: { r: AdvisorReport }) {
+  return (
+    <>
+      <p>I looked at {r.sessions.length} session{r.sessions.length === 1 ? "" : "s"}:</p>
+      <ul className="advc-list">
+        {[...r.sessions].reverse().map((s) => (
+          <li key={s.id}>
+            <strong>{new Date(s.started_at).toLocaleDateString(undefined, { day: "numeric", month: "short" })}</strong>
+            {" "}
+            <span style={{ color: !s.usable ? "var(--muted)" : s.suspect_reason ? "var(--warn)" : "var(--ok, #3ecf8e)" }}>
+              {!s.usable ? `left out — ${s.excluded_reason}` : s.suspect_reason ? `check — ${s.suspect_reason}` : "used"}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+function EvidenceReply({ r }: { r: AdvisorReport }) {
+  return (
+    <>
+      <p>Every number comes from this machine&apos;s measurements; the thresholds come from:</p>
+      <ul className="advc-list">
+        {r.sources.map((s) => <li key={s.key}><strong>{s.title}.</strong> {s.used_for}</li>)}
+      </ul>
+      <p className="muted" style={{ fontSize: 12 }}>{r.disclaimer} · {r.engine}</p>
+    </>
+  );
+}
+
+/**
+ * The advisor as a side panel, like a coding assistant's chat: it sits beside
+ * the patient's session history, never above it. It opens with what it found
+ * and what it suggests, and answers the obvious follow-ups from chips rather
+ * than a text box -- every answer is computed, not generated, so there is
+ * nothing a free-form question could be answered with that these do not cover.
+ */
 export function AdvisorPanel({ patientId, onClose }: { patientId: string; onClose?: () => void }) {
   const [r, setR] = useState<AdvisorReport | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [showSessions, setShowSessions] = useState(false);
-  const [showSources, setShowSources] = useState(false);
+  const [asked, setAsked] = useState<Topic[]>([]);
 
   useEffect(() => {
+    setR(null);
+    setAsked([]);
     getJson<AdvisorReport>(`/api/patients/${encodeURIComponent(patientId)}/advisor`)
       .then(setR, (e: Error) => setError(e.message));
   }, [patientId]);
 
+  const ask = (t: Topic) => setAsked((a) => (a.includes(t) ? a : [...a, t]));
+  const tone = r ? HEADLINE_TONE[r.headline] ?? "var(--muted)" : "var(--muted)";
+
   return (
-    <section className="prod-card adv" aria-label="AI Advisor">
-      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <div className="prod-eyebrow" style={{ margin: 0, display: "inline-flex", gap: 6, alignItems: "center" }}>
-          <Icon name="spark" size={15} /> AI Advisor
-        </div>
-        {r && (
-          <span className="adv-headline" style={{ color: HEADLINE_TONE[r.headline] ?? "var(--muted)",
-                                                  borderColor: HEADLINE_TONE[r.headline] ?? "var(--line)" }}>
-            {r.headline}
-          </span>
-        )}
+    <aside className="advc" aria-label="AI Advisor">
+      <header className="advc-head">
+        <Icon name="spark" size={16} />
+        <strong>AI Advisor</strong>
+        {r && <span className="adv-headline" style={{ color: tone, borderColor: tone }}>{r.headline}</span>}
         {onClose && (
-          <button className="prod-btn ghost" style={{ marginLeft: "auto" }} onClick={onClose}>Close</button>
+          <button className="advc-close" aria-label="Close the advisor" onClick={onClose}>
+            <Icon name="cross" size={16} />
+          </button>
+        )}
+      </header>
+
+      <div className="advc-body">
+        {error && <div className="prod-error" role="alert">{error}</div>}
+        {!r && !error && <Bot><p className="muted">Reading every session…</p></Bot>}
+        {r && (
+          <>
+            <Bot><p>{r.summary}</p></Bot>
+            {r.suggestions.length > 0 && (
+              <Bot>
+                <p style={{ marginBottom: 8 }}>
+                  {r.suggestions.length === 1 ? "One thing" : `${r.suggestions.length} things`} for you to consider:
+                </p>
+                <div style={{ display: "grid", gap: 8 }}>
+                  {r.suggestions.map((s) => <SuggestionCard key={s.key} s={s} sources={r.sources} />)}
+                </div>
+              </Bot>
+            )}
+            {asked.map((t) => (
+              <div key={t} style={{ display: "contents" }}>
+                <div className="advc-user">{TOPICS.find((x) => x.key === t)!.ask}</div>
+                <Bot>
+                  {t === "progress" && <ProgressReply r={r} />}
+                  {t === "sessions" && <SessionsReply r={r} />}
+                  {t === "evidence" && <EvidenceReply r={r} />}
+                </Bot>
+              </div>
+            ))}
+          </>
         )}
       </div>
 
-      {error && <div className="prod-error" role="alert" style={{ marginTop: 12 }}>{error}</div>}
-      {!r && !error && <p className="muted">Analysing every session…</p>}
-
       {r && (
-        <>
-          <p style={{ fontSize: 15.5, lineHeight: 1.6, margin: "12px 0 0", maxWidth: 900 }}>{r.summary}</p>
-
-          {r.suggestions.length > 0 && (
-            <>
-              <div className="prod-eyebrow" style={{ marginTop: 18 }}>Suggestions for the therapist</div>
-              <div style={{ display: "grid", gap: 10 }}>
-                {r.suggestions.map((s) => <SuggestionCard key={s.key} s={s} sources={r.sources} />)}
-              </div>
-            </>
-          )}
-
-          {r.changes.length > 0 && (
-            <>
-              <div className="prod-eyebrow" style={{ marginTop: 18 }}>
-                Progress{r.comparison ? ` · ${r.comparison.how}` : ""}
-              </div>
-              <div className="adv-grid">
-                {r.changes.map((c) => {
-                  const v = VERDICT[c.verdict];
-                  return (
-                    <div key={c.key} className="adv-metric" title={c.why}>
-                      <div className="muted" style={{ fontSize: 12.5 }}>{c.label}</div>
-                      <div className="mono" style={{ fontSize: 17, fontWeight: 700, marginTop: 2 }}>
-                        {formatValue(c.first, c.unit)} → {formatValue(c.latest, c.unit)}
-                      </div>
-                      <Spark series={c.series} tone={v.tone} />
-                      <div style={{ fontSize: 12.5, color: v.tone, fontWeight: 600 }}>{v.word}</div>
-                      <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>{c.why}</div>
-                    </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
-
-          <div style={{ display: "flex", gap: 18, marginTop: 16, flexWrap: "wrap" }}>
-            <button className="prod-link" aria-expanded={showSessions} onClick={() => setShowSessions((x) => !x)}>
-              {showSessions ? "Hide sessions" : `Sessions analysed (${r.sessions.length})`}
-            </button>
-            <button className="prod-link" aria-expanded={showSources} onClick={() => setShowSources((x) => !x)}>
-              {showSources ? "Hide evidence" : `Evidence used (${r.sources.length})`}
-            </button>
-          </div>
-
-          {showSessions && (
-            <table className="prod-table" style={{ width: "100%", fontSize: 13.5, marginTop: 8 }}>
-              <thead>
-                <tr><th style={{ textAlign: "left" }}>Date</th><th>Walking</th><th>Speed</th>
-                  <th>Offload</th><th>Cadence</th><th>Step</th><th style={{ textAlign: "left" }}>Used?</th></tr>
-              </thead>
-              <tbody>
-                {[...r.sessions].reverse().map((s) => (
-                  <tr key={s.id}>
-                    <td>{new Date(s.started_at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}</td>
-                    <td className="mono" style={{ textAlign: "center" }}>{fmtDuration(s.walking_s)}</td>
-                    <td className="mono" style={{ textAlign: "center" }}>{s.speed_kph ?? "—"}</td>
-                    <td className="mono" style={{ textAlign: "center" }}>{s.offload_pct != null ? `${s.offload_pct}%` : "—"}</td>
-                    <td className="mono" style={{ textAlign: "center" }}>{s.cadence_spm?.toFixed(0) ?? "—"}</td>
-                    <td className="mono" style={{ textAlign: "center" }}>{s.step_length_m?.toFixed(2) ?? "—"}</td>
-                    <td style={{ color: !s.usable ? "var(--muted)" : s.suspect_reason ? "var(--warn)" : undefined }}>
-                      {!s.usable ? `No — ${s.excluded_reason}` : s.suspect_reason ? `Check — ${s.suspect_reason}` : "Yes"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-
-          {showSources && (
-            <ul className="adv-sources">
-              {r.sources.map((s) => (
-                <li key={s.key}><strong>{s.title}.</strong> {s.used_for}
-                  <div className="muted mono" style={{ fontSize: 11.5 }}>{s.url}</div></li>
-              ))}
-            </ul>
-          )}
-
-          <p className="muted" style={{ fontSize: 12, marginTop: 14, marginBottom: 0 }}>
-            {r.disclaimer} · {r.engine}
+        <footer className="advc-foot">
+          {TOPICS.filter((t) => !asked.includes(t.key)).map((t) => (
+            <button key={t.key} className="advc-chip" onClick={() => ask(t.key)}>{t.ask}</button>
+          ))}
+          <p className="muted" style={{ fontSize: 11, margin: "6px 0 0", width: "100%" }}>
+            Decision support for the therapist. Changes no settings.
           </p>
-        </>
+        </footer>
       )}
-    </section>
+    </aside>
   );
 }

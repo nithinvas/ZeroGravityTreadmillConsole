@@ -46,10 +46,23 @@ describe("the advisor panel", () => {
     expect(screen.getByText(/AlterG clinical protocol/)).toBeInTheDocument();
   });
 
-  it("shows each measure as first → latest with whether it really changed", async () => {
+  it("shows progress, first → latest, when asked", async () => {
     render(<AdvisorPanel patientId="PT-9" onClose={() => {}} />);
-    expect(await screen.findByText("0.28 m → 0.34 m")).toBeInTheDocument();
+    await screen.findByText("Improving");
+    expect(screen.queryByText("0.28 m → 0.34 m")).toBeNull();      // a side panel, not a dashboard
+    fireEvent.click(screen.getByRole("button", { name: "Show progress" }));
+    expect(screen.getByText("Show progress", { selector: ".advc-user" })).toBeInTheDocument();
+    expect(screen.getByText("0.28 m → 0.34 m")).toBeInTheDocument();
     expect(screen.getByText("Improved")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show progress" })).toBeNull();
+  });
+
+  it("can be closed out of the way of the session history", async () => {
+    const onClose = vi.fn();
+    render(<AdvisorPanel patientId="PT-9" onClose={onClose} />);
+    await screen.findByText("Improving");
+    fireEvent.click(screen.getByRole("button", { name: "Close the advisor" }));
+    expect(onClose).toHaveBeenCalled();
   });
 
   it("formats each unit the way a therapist reads it", () => {

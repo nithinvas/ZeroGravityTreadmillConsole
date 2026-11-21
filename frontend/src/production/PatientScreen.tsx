@@ -3,6 +3,7 @@ import { getJson } from "../api";
 import { fmtDuration } from "../format";
 import type { Patient } from "./HomeScreen";
 import { AdvisorPanel } from "./AdvisorPanel";
+import { Icon } from "./Icon";
 import { initials } from "./parts";
 
 /**
@@ -39,6 +40,7 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
 }) {
   const [p, setP] = useState<PatientFull | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [advisor, setAdvisor] = useState(true);
 
   useEffect(() => {
     getJson<PatientFull>(`/api/patients/${encodeURIComponent(patientId)}`)
@@ -69,13 +71,18 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
         </div>
         <div style={{ marginLeft: "auto", display: "flex", gap: 10 }}>
           <button className="prod-btn ghost" onClick={onBack}>Back</button>
+          <button className={`prod-btn${advisor ? " on" : ""}`} aria-pressed={advisor}
+                  onClick={() => setAdvisor((a) => !a)}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <Icon name="spark" size={18} /> AI Advisor
+          </button>
           <button className="prod-btn primary big" onClick={() => onStart(p)}>Start session</button>
         </div>
       </div>
 
-      {/* Sessions on the left, compact; the advisor's reading of them on the
-          right, where the room was. Each scrolls on its own. */}
-      <div className="pt-cols">
+      {/* The session history is the page; the advisor is a side panel beside
+          it, like a coding assistant's chat, and closes out of the way. */}
+      <div className={`pt-cols${advisor ? " with-advisor" : ""}`}>
         <div className="pt-left">
           {trend.length > 2 && <CadenceTrend sessions={trend} />}
 
@@ -116,9 +123,11 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
           </div>
         </div>
 
-        <div className="pt-right">
-          <AdvisorPanel patientId={p.id} />
-        </div>
+        {advisor && (
+          <div className="pt-right">
+            <AdvisorPanel patientId={p.id} onClose={() => setAdvisor(false)} />
+          </div>
+        )}
       </div>
     </div>
   );

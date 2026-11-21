@@ -598,25 +598,53 @@
 .adv-metric { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--panel-2); }
 .adv-sources { font-size: 13px; display: grid; gap: 8px; padding-left: 18px; }
 
-/* ---- PatientScreen: sessions left, advisor right ---- */
+/* ---- PatientScreen: the history is the page, the advisor a side panel ---- */
 .pt-screen { padding: 18px 22px 0; height: 100%; display: flex; flex-direction: column; min-height: 0; }
 .pt-head { display: flex; align-items: center; gap: 16px; margin-bottom: 14px; flex: none; }
-.pt-cols { flex: 1; min-height: 0; display: grid; gap: 18px;
-           grid-template-columns: minmax(300px, 38%) 1fr; }
+.pt-cols { flex: 1; min-height: 0; display: grid; gap: 18px; grid-template-columns: 1fr; }
+.pt-cols.with-advisor { grid-template-columns: 1fr clamp(340px, 34vw, 440px); }
 .pt-left, .pt-right { min-height: 0; overflow-y: auto; padding-bottom: 22px; }
+.pt-right { padding-bottom: 14px; display: flex; }
 .pt-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px;
-          width: 100%; padding: 9px 12px; border-radius: 10px; text-align: left;
-          background: var(--panel); border: 1px solid var(--line); font-size: 13px; }
+          width: 100%; padding: 10px 14px; border-radius: 10px; text-align: left;
+          background: var(--panel); border: 1px solid var(--line); font-size: 13.5px; }
 .pt-row:hover { border-color: var(--accent-dim); }
 .pt-date { display: flex; gap: 8px; align-items: baseline; white-space: nowrap; }
-.pt-date strong { font-size: 14px; }
+.pt-date strong { font-size: 14.5px; }
 .pt-date .mono { font-size: 11.5px; }
-.pt-meta { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-           text-align: right; }
+.pt-meta { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
 .pt-row .go { color: var(--muted); font-size: 18px; }
-.pt-right .adv { margin-bottom: 0; }
+.prod-btn.on { border-color: var(--accent); color: var(--accent); }
 @media (max-width: 900px) {
   .pt-screen { height: auto; }
-  .pt-cols { grid-template-columns: 1fr; }
+  .pt-cols.with-advisor { grid-template-columns: 1fr; }
   .pt-left, .pt-right { overflow: visible; }
 }
+
+/* ---- AdvisorPanel as a chat side panel ---- */
+.advc { flex: 1; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line);
+        border-radius: 14px; background: var(--panel); overflow: hidden; }
+.advc-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line);
+             font-size: 14px; flex: none; }
+.advc-head .adv-headline { font-size: 11.5px; padding: 2px 9px; }
+.advc-close { margin-left: auto; background: none; border: none; color: var(--muted); padding: 4px;
+              display: grid; place-items: center; border-radius: 8px; }
+.advc-close:hover { background: var(--line); color: var(--fg); }
+.advc-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: grid; gap: 12px; align-content: start; }
+.advc-msg { display: grid; grid-template-columns: 24px 1fr; gap: 8px; align-items: start; }
+.advc-avatar { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+               background: rgba(25,229,165,.14); color: var(--accent); }
+.advc-bubble { font-size: 13.5px; line-height: 1.5; min-width: 0; }
+.advc-bubble p { margin: 0; }
+.advc-bubble .adv-sugg { padding: 9px 10px; border-radius: 10px; }
+.advc-bubble .adv-sugg strong { font-size: 13.5px !important; }
+.advc-bubble .adv-sugg p { font-size: 13px !important; }
+.advc-user { justify-self: end; max-width: 85%; padding: 7px 11px; border-radius: 12px 12px 2px 12px;
+             background: var(--panel-2); border: 1px solid var(--line); font-size: 13px; }
+.advc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+.advc-grid .adv-metric { padding: 8px 10px; }
+.advc-list { margin: 6px 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12.5px; }
+.advc-foot { flex: none; border-top: 1px solid var(--line); padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+.advc-chip { font-size: 12.5px; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--line);
+             background: var(--panel-2); color: var(--fg); }
+.advc-chip:hover { border-color: var(--accent); color: var(--accent); }
