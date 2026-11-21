@@ -99,3 +99,27 @@ describe("readiness: a failed load cell", () => {
     expect(r?.todo).toMatch(/protocol/i);
   });
 });
+
+describe("readiness: technician diagnostics stay off the therapist's bar", () => {
+  // On the rig the bar read "2 pressure readings were dropped by the board. The
+  // host is not draining it fast enough" for the whole day, over the Staff and
+  // Service buttons. A therapist can do nothing about either; the Service
+  // screen still lists them for whoever can.
+  it("does not show dropped-reading counts to therapists", () => {
+    const s = { ...ok, warnings: [
+      { code: "pressure_gaps", message: "2 pressure readings were dropped by the board." },
+      { code: "device_gaps", message: "The board dropped 15843 samples in 3124 gaps." },
+    ] } as unknown as Snapshot;
+    expect(readiness(s)).toBeNull();
+  });
+
+  it("still shows a real warning alongside them, and counts only those", () => {
+    const s = { ...ok, warnings: [
+      { code: "device_gaps", message: "The board dropped 15843 samples." },
+      { code: "drift", message: "The deck has drifted 2 kg" },
+    ] } as unknown as Snapshot;
+    const r = readiness(s);
+    expect(r?.what).toBe("The deck has drifted 2 kg");
+    expect(r?.todo).toBeUndefined();
+  });
+});

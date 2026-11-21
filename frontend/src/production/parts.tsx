@@ -193,6 +193,23 @@ export interface Readiness {
  * Ordered worst first -- a therapist should be told the thing that stops them,
  * not the first thing the console happens to notice.
  */
+/**
+ * Warnings about the link's throughput: readings the board dropped, short
+ * transfers, a queue that overflowed, a rate that does not match. They matter
+ * to whoever is diagnosing the rig and they are all on the Service screen, but
+ * a therapist can do nothing about them -- and on the rig "2 pressure readings
+ * were dropped" sat in the bar all day, over the buttons, for a counter that
+ * never resets. The bar is for what stops or spoils a session.
+ */
+const DIAGNOSTIC_CODES = new Set([
+  "pressure_gaps",
+  "device_gaps",
+  "short_transfers",
+  "queue_overflow",
+  "rate_mismatch",
+  "unrecognised_payloads",
+]);
+
 export function readiness(s: Snapshot | null): Readiness | null {
   if (s === null) {
     return { severity: "warn", what: "Connecting to the console…" };
@@ -227,9 +244,10 @@ export function readiness(s: Snapshot | null): Readiness | null {
       todo: cell.message,
     };
   }
-  const first = s.warnings[0];
+  const shown = s.warnings.filter((w) => !DIAGNOSTIC_CODES.has(w.code));
+  const first = shown[0];
   if (first) {
-    const more = s.warnings.length - 1;
+    const more = shown.length - 1;
     return {
       severity: "warn",
       what: first.message,

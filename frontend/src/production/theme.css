@@ -45,6 +45,16 @@
 /* Nothing in the bar may wrap or shrink away: a button that moves depending on
    the window width cannot be described to somebody over the phone. */
 .prod-top > * { flex: none; white-space: nowrap; }
+/* ...except the status pill, which is the one thing whose length nobody
+   controls. It gives way and is cut short, rather than sliding under the
+   buttons beside it -- which is what a long warning did on the rig. */
+.prod-top > .prod-health {
+  flex: 0 1 auto; min-width: 0; max-width: 46%; overflow: hidden;
+}
+.prod-health > span:last-child { min-width: 0; overflow: hidden; }
+.prod-health strong, .prod-health em {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .prod-top .prod-btn { min-height: 40px; padding: 0 14px; }
 .prod-brand { display: flex; align-items: center; gap: 12px; }
 .prod-mark {
@@ -529,3 +539,4 @@
 .prod-tile.barred { opacity: .45; cursor: not-allowed; }
 .prod-tile.barred:hover { border-color: var(--line); }
 .prod-tile.barred:active { transform: none; }
+
