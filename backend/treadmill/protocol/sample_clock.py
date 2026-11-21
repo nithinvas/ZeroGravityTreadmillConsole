@@ -19,8 +19,11 @@ from __future__ import annotations
 
 
 class SampleClock:
-    #: Weight of each new observation in the mean sample period, once warmed up.
-    PERIOD_SMOOTHING = 0.05
+    #: How many samples the period is averaged over, once warmed up -- about two
+    #: seconds. The forgetting is per sample, not per interval: forgetting 5% per
+    #: three-sample read is a memory of sixty samples, and on the rig USB jitter
+    #: swung the period from 858 to 1121 us against a true 1031.
+    PERIOD_WINDOW_SAMPLES = 2_000
     #: Fraction of the arrival-time error corrected per transfer.
     CLOCK_CORRECTION = 0.1
     #: An inter-arrival gap this many times the mean period is a stall, not jitter.
@@ -135,13 +138,13 @@ class SampleClock:
         # settling into exponential smoothing.
         self._observations += 1
         # A plain running total at first, which outweighs the nominal seed,
-        # settling into exponential forgetting -- as the old running mean did.
+        # settling into forgetting at a steady rate per sample.
         if self._observations == 1:
             keep = 0.0
-        elif self._observations * self.PERIOD_SMOOTHING <= 1.0:
+        elif self._sum_samples < self.PERIOD_WINDOW_SAMPLES:
             keep = 1.0
         else:
-            keep = 1.0 - self.PERIOD_SMOOTHING
+            keep = max(0.0, 1.0 - samples / self.PERIOD_WINDOW_SAMPLES)
         self._sum_us = self._sum_us * keep + elapsed_us
         self._sum_samples = self._sum_samples * keep + samples
         self._mean = self._sum_us / self._sum_samples

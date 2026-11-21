@@ -124,3 +124,27 @@ def test_lumpy_reads_do_not_bias_the_period() -> None:
             sent += 3
 
     assert abs(clock.observed_period_us - NOMINAL_US) < 0.01 * NOMINAL_US
+
+
+def test_the_period_holds_steady_under_real_usb_jitter() -> None:
+    # On the rig, after the first fix, the period swung 858..1121 us against a
+    # true ~1031: forgetting 5% per three-sample interval is a memory of about
+    # sixty samples, and USB delivery jitter dominates that. It must read the
+    # rate over seconds, not milliseconds.
+    import random
+
+    rng = random.Random(11)
+    true_us = 1_031.0
+    clock = SampleClock(NOMINAL_US)
+    now, sent, worst = 0.0, 0, 0.0
+    for i in range(30_000):
+        now += rng.uniform(300, 2_500)
+        made = int(now / true_us)
+        jitter = rng.uniform(-600, 600)
+        while sent + 3 <= made:
+            clock.stamp(3, round(now + jitter))
+            sent += 3
+        if i > 6_000:
+            worst = max(worst, abs(clock.observed_period_us - true_us) / true_us)
+
+    assert worst < 0.01, f"wandered {100 * worst:.1f}% from the true period"
