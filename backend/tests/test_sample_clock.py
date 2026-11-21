@@ -148,3 +148,25 @@ def test_the_period_holds_steady_under_real_usb_jitter() -> None:
             worst = max(worst, abs(clock.observed_period_us - true_us) / true_us)
 
     assert worst < 0.01, f"wandered {100 * worst:.1f}% from the true period"
+
+
+def test_delivery_pauses_do_not_bias_the_period_low() -> None:
+    # After the second fix the rig read a steady 926-946 us against a true
+    # ~1029. USB sometimes pauses for a few milliseconds and then delivers the
+    # backlog in quick reads. Throwing away the pause as a "stall" while
+    # counting the backlog's samples drops time and keeps samples.
+    import random
+
+    rng = random.Random(5)
+    true_us = 1_029.0
+    clock = SampleClock(NOMINAL_US)
+    now, sent = 0.0, 0
+    for _ in range(40_000):
+        now += rng.uniform(8_000, 15_000) if rng.random() < 0.03 else rng.uniform(300, 1_500)
+        made = int(now / true_us)
+        while sent + 3 <= made:
+            clock.stamp(3, round(now))
+            sent += 3
+            now += rng.uniform(5, 40)            # the backlog, read back to back
+
+    assert abs(clock.observed_period_us - true_us) < 0.01 * true_us, clock.observed_period_us

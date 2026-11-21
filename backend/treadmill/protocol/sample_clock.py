@@ -123,17 +123,25 @@ class SampleClock:
         is_stall = observed > mean * self.STALL_FACTOR
 
         if warmed_up and is_stall:
-            # A stall is not a sample period, so it stays out of the average -- unless
-            # it keeps happening, which means the stream has genuinely slowed.
+            # Long intervals that keep coming mean the stream has genuinely
+            # slowed: start learning again from the new rate.
             self._rejected_in_a_row += 1
             if self._rejected_in_a_row >= self.MAX_REJECTIONS_IN_A_ROW:
                 self._observations = 0
                 self._sum_us, self._sum_samples = elapsed_us, float(samples)
                 self._mean = observed
                 self._rejected_in_a_row = 0
-            return
-
-        self._rejected_in_a_row = 0
+                return
+            # A real stall -- a replug, the board stopping -- has no samples in
+            # it worth the name, so it stays out. A delivery pause of a few
+            # milliseconds does not: its samples arrive in the reads after it,
+            # and those are counted, so its time must be too. Leaving it out
+            # read the rig's period 9% low and turned the error into "dropped
+            # samples" several times a second.
+            if elapsed_us > self.SNAP_THRESHOLD_US:
+                return
+        else:
+            self._rejected_in_a_row = 0
         # Early observations outweigh the nominal seed: a running mean at first,
         # settling into exponential smoothing.
         self._observations += 1
