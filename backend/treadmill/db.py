@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-import shutil
 import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
@@ -124,5 +123,3 @@ def backup_all(data_dir: Path, keep: int = 14) -> list[Path]:
     return out
 
 
-def free_space_mb(path: Path) -> float:
-    return shutil.disk_usage(path).free / 1e6

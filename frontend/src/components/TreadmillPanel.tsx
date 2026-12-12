@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { postJson } from "../api";
 import { fmtNum } from "../format";
-import type { TreadmillState } from "../types";
+import type { FoundTreadmill, TreadmillState } from "../types";
 
 interface Props {
   treadmill: TreadmillState;
@@ -61,6 +61,12 @@ export function TreadmillPanel({ treadmill: t, compact = false }: Props) {
       {!t.connected && (
         <>
           <p className={t.state === "failed" ? "error" : "muted"}>{t.detail}</p>
+          {t.retry_in_s != null && (
+            <p className="hint">Trying again by itself in {t.retry_in_s} s.</p>
+          )}
+          {t.auto_connect === false && (
+            <p className="hint">Disconnected by hand: the console will not reconnect until Connect is pressed.</p>
+          )}
           <p className="hint">
             The session still records over USB without it — connecting only adds belt control.
           </p>
@@ -147,7 +153,95 @@ export function TreadmillPanel({ treadmill: t, compact = false }: Props) {
         </div>
       )}
       {error && <p className="error" role="alert">{error}</p>}
+      {!compact && <TreadmillPicker treadmill={t} />}
     </section>
+  );
+}
+
+/**
+ * Which treadmill this console drives.
+ *
+ * In a clinic with two machines in range the console must never connect to the
+ * one in the next room, so it can be pinned to one. The choice is kept on the
+ * console and replaces `--treadmill-address` in treadmill.env.
+ */
+function TreadmillPicker({ treadmill: t }: { treadmill: TreadmillState }) {
+  const [found, setFound] = useState<FoundTreadmill[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const scan = async () => {
+    setBusy("scan");
+    setError(null);
+    try {
+      setFound((await postJson<{ found: FoundTreadmill[] }>("/api/treadmill/scan", {})).found);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const choose = async (address: string | null, name: string) => {
+    setBusy(address ?? "any");
+    setError(null);
+    try {
+      await postJson("/api/treadmill/choose", { address, name });
+      setFound((rows) => rows?.map((r) => ({ ...r, chosen: r.address === address })) ?? null);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="treadmill-picker">
+      <h3>Which treadmill</h3>
+      <p className="muted">
+        {t.address
+          ? <>Pinned to <strong>{t.chosen_name || t.address}</strong> <span className="mono">{t.address}</span>.</>
+          : "Connects to the first treadmill it finds. Pin it in any room with more than one machine."}
+      </p>
+      <div className="actions">
+        <button className="btn" disabled={busy !== null || t.scanning} onClick={() => void scan()}>
+          {busy === "scan" || t.scanning ? "Scanning… (8 s)" : "Scan for treadmills"}
+        </button>
+        {t.address && (
+          <button className="btn ghost" disabled={busy !== null} onClick={() => void choose(null, "")}>
+            Use any treadmill
+          </button>
+        )}
+      </div>
+      {found !== null && found.length === 0 && (
+        <p className="hint">
+          None found. Is it switched on, and not connected to a phone or tablet? Only one device can
+          be connected to it at a time.
+        </p>
+      )}
+      {found !== null && found.length > 0 && (
+        <ul className="treadmill-found">
+          {found.map((f) => (
+            <li key={f.address}>
+              <span>
+                <strong>{f.name}</strong>{" "}
+                <span className="mono muted">{f.address}</span>
+                {f.rssi !== null && <span className="muted"> · {f.rssi} dBm</span>}
+                {f.connected && <span className="pill pill-streaming"><span className="dot" />Connected</span>}
+              </span>
+              {f.chosen
+                ? <span className="muted">Chosen</span>
+                : (
+                  <button className="btn" disabled={busy !== null} onClick={() => void choose(f.address, f.name)}>
+                    {busy === f.address ? "Choosing…" : "Use this one"}
+                  </button>
+                )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && <p className="error" role="alert">{error}</p>}
+    </div>
   );
 }
 

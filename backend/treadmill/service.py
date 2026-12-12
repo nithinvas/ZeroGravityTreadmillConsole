@@ -8,6 +8,7 @@ never silently absorbed.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import threading
 import time
@@ -18,18 +19,26 @@ from typing import Any
 import psutil
 
 from treadmill import __version__
+from treadmill.band.controller import BandController
+from treadmill.belt.choice import TreadmillChoiceStore
 from treadmill.belt.controller import TreadmillController, TreadmillError, TreadmillEvent
+from treadmill.bws.controller import BwsController, BwsState
+from treadmill.bws.pressure_log import PressureLog
 from treadmill.calibration.profile import CalibrationProfile, Method
 from treadmill.calibration.store import CalibrationStore
 from treadmill.calibration.weighing import Capture, Weighing
 from treadmill.chart import ChartFeed
+from treadmill.cop.runner import CopTest
+from treadmill.deck import DeckStore
 from treadmill.device.base import LinkState, PacketSource, StateChange, Transfer
-from treadmill.bws.controller import BwsController
+from treadmill.gait.cellhealth import CellHealthMonitor
+from treadmill.gait.cop_live import LiveCop
+from treadmill.gait.pace import SPEED_LIMIT_KPH, PaceTest
 from treadmill.height.controller import HeightController
 from treadmill.logs import get_logger, log_event
+from treadmill.people.settings_pin import SettingsPin
 from treadmill.people.store import PeopleStore
-from treadmill.gait.cellhealth import CellHealthMonitor
-from treadmill.processor import StreamProcessor
+from treadmill.processor import PressureSample, StreamProcessor
 from treadmill.protocol.constants import CHANNEL_NAMES, SAMPLES_PER_PACKET, Protocol
 from treadmill.protocol.frames import SAMPLES_PER_ADC_PACKET
 from treadmill.protocol.health import StreamHealth, finite_or_none
@@ -41,13 +50,17 @@ log = get_logger("stream")
 
 QUEUE_SIZE = 8192
 HEALTH_LOG_INTERVAL_S = 10.0
+#: The session clock: energy, belt distance and the countdown, once a second.
+SESSION_TICK_S = 1.0
+#: How long before the planned end the screen warns that the belt will slow.
+ENDING_WARN_S = 10.0
+#: Somebody stays "on the deck" this long after the load was last there, so a
+#: step's swing or a lifted foot does not stop the distance counting.
+ON_DECK_HOLD_S = 2.0
+#: The slow-down at the end: this many steps, this far apart -- about 10 s in all.
+RAMP_STEPS = 5
+RAMP_STEP_S = 2.0
 NO_DATA_AFTER_S = 1.5
-
-#: A session may not run without a successful offload calibration -- but only on
-#: a machine that actually has the pump. Tying the rule to the hardware is what
-#: keeps it from stopping every console in the field that has no pump fitted.
-#: Off while the rig is being brought up; one line when it is trusted.
-REQUIRE_CALIBRATION = False
 
 
 @dataclass
@@ -67,6 +80,7 @@ class Console:
         treadmill: TreadmillController | None = None,
         height: HeightController | None = None,
         bws: BwsController | None = None,
+        band: BandController | None = None,
     ) -> None:
         self.source = source
         self.config = config
@@ -74,6 +88,19 @@ class Console:
         # measures, and every treadmill control reports itself as unavailable.
         self.treadmill = treadmill if treadmill is not None else TreadmillController(None)
         self.treadmill.on_event = self._on_treadmill_event
+        # The treadmill chosen on the Service screen outranks --treadmill-address:
+        # it is the more recent decision, and the one a clinic can see and change.
+        self.treadmill_choice = TreadmillChoiceStore(config.data_dir / "treadmill.json")
+        if self.treadmill_choice.saved and self.treadmill.link is not None:
+            self.treadmill.link.address = self.treadmill_choice.choice.address
+        # The patient's wrist band: heart rate, SpO2, skin temperature. One band
+        # per console, registered on the Service screen and kept in band.json;
+        # with none registered the console never connects to any band.
+        self.band = band if band is not None else BandController(None)
+        self.band_choice = TreadmillChoiceStore(config.data_dir / "band.json", what="band")
+        if self.band_choice.saved and self.band.link is not None:
+            self.band.link.address = self.band_choice.choice.address
+            self.band._update_idle_state()
         # Belt height: refuses to move while a session records, so the deck can
         # never rise under a patient who is already walking on it.
         self.height = height if height is not None else HeightController(None)
@@ -84,10 +111,15 @@ class Console:
         if self.bws.available and self.bws.log_dir is None:
             self.bws.log_dir = config.data_dir / "bws"
 
+        # Every pressure packet, for the log in Settings > Offload and a CSV a
+        # day on disk. Only where there is a pump: elsewhere there is no sensor.
+        self.pressure_log = PressureLog(
+            config.data_dir / "logs" / "pressure" if self.bws.available else None)
+
         self.health = StreamHealth(config.nominal_rate_hz)
         self.processor = StreamProcessor(self.health, config.nominal_rate_hz,
                                          protocol=config.protocol,
-                                         on_pressure=self.bws.on_pressure)
+                                         on_pressure=self._on_pressure)
         # Watches for a corner that has stopped responding. Runs whenever the
         # deck is being walked on, session or not, because a cell can fail
         # between sessions and the next one would record understated weights.
@@ -99,9 +131,18 @@ class Console:
         self._weighing_segment: int | None = None
         self.chart = ChartFeed()
         self.sessions = SessionManager(config.data_dir / "sessions")
-        # Patients and staff. Separate from the session index, which is a
+        # Patients. Separate from the session index, which is a
         # throwaway cache rebuilt from folders; this one *is* the record.
         self.people = PeopleStore(config.data_dir / "people.sqlite")
+        self.settings_pin = SettingsPin(config.data_dir / "settings-pin.json")
+        self.deck = DeckStore(config.data_dir / "deck.json")
+        self.cop = LiveCop()
+        self.cop.set_deck(self.deck.geometry.length_m, self.deck.geometry.width_m)
+        #: The timed COP test, while one runs (or has just finished) in this session.
+        self.cop_test: CopTest | None = None
+        #: The comfortable speed test, while a session of that kind runs.
+        self.pace_test: PaceTest | None = None
+        self._cop_busy = False
         self.link_state = LinkState.WAITING
         self.link_detail = "Starting"
         self.device: dict[str, Any] = {}
@@ -114,6 +155,7 @@ class Console:
         self._thread: threading.Thread | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._closing_session = False
+        self._ramp_task: asyncio.Task[None] | None = None
         self._process = psutil.Process()
         self._process.cpu_percent(None)
 
@@ -125,6 +167,12 @@ class Console:
         self._tasks = [
             asyncio.create_task(self._consume(), name="consume"),
             asyncio.create_task(self._health_log(), name="health-log"),
+            asyncio.create_task(self._session_clock(), name="session-clock"),
+            # Connects to the treadmill at start-up and again whenever the link
+            # drops, so nobody has to find a Connect button before a session.
+            asyncio.create_task(self.treadmill.keep_connected(), name="treadmill-watchdog"),
+            # The same for the wrist band, which also keeps it measuring while worn.
+            asyncio.create_task(self.band.keep_connected(), name="band-watchdog"),
         ]
         self.bws.start()
         self._thread = threading.Thread(target=self._run_source, name="usb-reader", daemon=True)
@@ -146,6 +194,11 @@ class Console:
                   version=__version__, source=self.source.name,
                   nominal_rate_hz=self.config.nominal_rate_hz, data_dir=str(self.config.data_dir))
 
+    def _on_pressure(self, sample: PressureSample) -> None:
+        """Each pressure packet, on the reader thread: log it, then hand it on."""
+        accepted = self.bws.on_pressure(sample)
+        self.pressure_log.record(sample, self.bws.ambient_psi, ignored=not accepted)
+
     async def stop(self) -> None:
         self._stop.set()
         if self._thread is not None:
@@ -164,8 +217,10 @@ class Console:
         # will do it for us, so a console that exits with the pump running
         # leaves it running.
         await self.bws.aclose()
+        self.pressure_log.close()
         self.sessions.shutdown()
         await self.treadmill.disconnect()
+        await self.band.close()
         log_event(log, logging.INFO, "stream.stopped", "TreadMill stopped")
 
     # ---- reader thread -> loop -------------------------------------------
@@ -203,6 +258,8 @@ class Console:
         # The pump has no watchdog, so a board that goes away while it is
         # running is a fault to be shown, not a silence to be waited out.
         self.bws.on_link_change(change.state == LinkState.STREAMING)
+        if change.state == LinkState.DISCONNECTED:
+            self.pressure_log.link_lost()
         self.link_state = change.state
         self.link_detail = change.detail
         self._link_since = time.monotonic()
@@ -233,14 +290,39 @@ class Console:
                 self.weighing.reset()
                 self.chart.reset()
                 self.cell_health = CellHealthMonitor()   # a reconnect starts fresh
+                self.cop.reset()
             for sample in samples:
                 self.weighing.add(sample.t_us, sample.values)
                 self.chart.add(sample, self.profile)
                 if self.profile is not None:
-                    self.cell_health.on_sample(
-                        sample.t_us / 1_000_000, self.profile.cell_kg(sample.values))
+                    kg = self.profile.cell_kg(sample.values)
+                    self.cell_health.on_sample(sample.t_us / 1_000_000, kg)
+                    self.cop.add(sample.t_us, kg)
             if session is not None and samples:
                 session.on_samples(samples)
+                test = self.cop_test
+                if test is not None and test.session is session:
+                    try:
+                        for sample in samples:
+                            if sample.t_us >= session.start_us:
+                                test.add(sample.t_us, session.profile.cell_kg(sample.values))
+                        if test.progress_due and not self._cop_busy:
+                            job = test.progress_job()
+                            if job is not None:
+                                self._cop_busy = True
+                                asyncio.create_task(self._cop_progress(test, *job), name="cop-progress")
+                    except Exception as error:   # the test must never take a session down
+                        log_event(log, logging.WARNING, "cop.test_failed", f"COP test: {error}")
+                        self.cop_test = None
+                pace = self.pace_test
+                if pace is not None and pace.session is session:
+                    try:
+                        for sample in samples:
+                            if sample.t_us >= session.start_us:
+                                pace.add(sample.t_us, session.profile.cell_kg(sample.values))
+                    except Exception as error:   # nor may this one
+                        log_event(log, logging.WARNING, "pace.test_failed", f"Comfortable speed test: {error}")
+                        self.pace_test = None
             self._last_data = time.monotonic()
 
     async def _health_log(self) -> None:
@@ -296,11 +378,18 @@ class Console:
         # firmware's real rate is still unconfirmed (976.5625 vs 250 samples/s).
         observed = self.health.rate.rate_hz
         rate = observed if observed and observed > 50 else self.config.nominal_rate_hz
+        if details.kind == "pace-test" and details.start_speed_kph is not None:
+            details = dataclasses.replace(
+                details, start_speed_kph=min(details.start_speed_kph, SPEED_LIMIT_KPH))
         session = self.sessions.start(details, self.profile, self.device, rate, self.now_us(),
                                       self.config.protocol)
         session.treadmill = self.treadmill.snapshot()
         session.height_mm = self.height.target_mm
+        session.set_deck(self.deck.geometry.length_m, self.deck.geometry.width_m)
         self.height.session_active = True
+        self.pace_test = None
+        if details.kind == "pace-test":
+            self.pace_test = self._new_pace_test(session)
         # The wizard calibrated and set the offload before Start was pressed, so
         # the pump is already holding it. begin_session leaves that alone;
         # end_session is what clears it, so nothing reaches the next patient.
@@ -308,10 +397,209 @@ class Console:
         if self.treadmill.can_control:
             try:
                 await self.treadmill.begin_session()
+                # The plan's starting speed and incline. The belt always comes
+                # up at its minimum first; the treadmill ramps to these itself.
+                start = details.start_speed_kph
+                if start is not None and start > self.treadmill.start_speed_kph:
+                    await self.treadmill.set_speed(start)
+                if details.start_incline_percent:
+                    await self.treadmill.set_incline(details.start_incline_percent)
             except (TreadmillError, ConnectionError, OSError) as error:
                 log_event(get_logger("ble"), logging.WARNING, "ble.session_start_failed",
                           f"The session started, but the belt did not: {error}")
         return session
+
+    # ---- which treadmill ---------------------------------------------------
+
+    def _no_session(self, what: str) -> None:
+        if self.sessions.active is not None:
+            raise RuntimeError(f"End the session first: {what} would leave the belt "
+                               "without control under the patient.")
+
+    async def scan_treadmills(self) -> list[dict[str, Any]]:
+        self._no_session("scanning")
+        return await self.treadmill.scan()
+
+    async def choose_treadmill(self, address: str | None, name: str = "") -> dict[str, Any]:
+        self._no_session("changing the treadmill")
+        self.treadmill_choice.save(address, name)
+        return await self.treadmill.choose(address)
+
+    async def disconnect_treadmill(self) -> dict[str, Any]:
+        self._no_session("disconnecting")
+        return await self.treadmill.disconnect()
+
+    def treadmill_snapshot(self) -> dict[str, Any]:
+        choice = self.treadmill_choice.choice
+        return self.treadmill.snapshot() | {
+            "chosen_name": choice.name if self.treadmill_choice.saved and choice.address else "",
+        }
+
+    # ---- which wrist band ---------------------------------------------------
+
+    def _no_session_band(self, what: str) -> None:
+        if self.sessions.active is not None:
+            raise RuntimeError(f"End the session first: {what} would stop the patient's "
+                               "heart rate and SpO2 mid-session.")
+
+    async def scan_bands(self) -> list[dict[str, Any]]:
+        self._no_session_band("scanning")
+        return await self.band.scan()
+
+    async def register_band(self, address: str | None, name: str = "") -> dict[str, Any]:
+        self._no_session_band("changing the band")
+        self.band_choice.save(address, name)
+        return await self.band.register(address)
+
+    async def disconnect_band(self) -> dict[str, Any]:
+        self._no_session_band("disconnecting the band")
+        return await self.band.disconnect()
+
+    def band_snapshot(self) -> dict[str, Any]:
+        choice = self.band_choice.choice
+        return self.band.snapshot() | {
+            "registered_name": choice.name if self.band_choice.saved and choice.address else "",
+        }
+
+    # ---- deck geometry -----------------------------------------------------
+
+    def set_deck(self, length_m: float, width_m: float) -> dict[str, Any]:
+        """Change the load-cell spacing. Not mid-session: a session keeps one value."""
+        if self.sessions.active is not None:
+            raise RuntimeError("End the session first: a session keeps the spacing it started with.")
+        geometry = self.deck.set(length_m, width_m)
+        self.cop.set_deck(geometry.length_m, geometry.width_m)
+        return geometry.to_dict()
+
+    # ---- the session clock -------------------------------------------------
+
+    async def _session_clock(self) -> None:
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(SESSION_TICK_S)
+            now = time.monotonic()
+            dt, last = now - last, now
+            session = self.sessions.active
+            if session is None or self._closing_session:
+                continue
+            try:
+                self._tick_session(session, dt)
+                await self._countdown(session)
+            except Exception as error:      # the clock must never take a session down
+                log_event(log, logging.WARNING, "session.clock_failed",
+                          f"Session clock: {error}")
+
+    def _tick_session(self, session: ActiveSession, dt: float) -> None:
+        t = self.treadmill
+        current = session.conditions[-1]
+        if t.ready:
+            speed = (t.reported_speed_kph or t.target_speed_kph or 0.0) if t.running else 0.0
+            incline = t.reported_incline_percent or t.target_incline_percent or 0.0
+        else:
+            # No belt control: the speed is what the form said, but it only
+            # counts while somebody is actually stepping.
+            walking = session.engine.live()["state"] != "idle"
+            speed = (current["speed_kph"] or 0.0) if walking else 0.0
+            incline = current.get("incline_percent") or 0.0
+        gait = getattr(self.source, "gait", None)
+        if gait is not None and t.ready:
+            gait.set(belt_kph=speed)        # the simulated walker keeps pace with the belt
+        mass = session.details.body_weight_kg or (session.feet.body_weight_kg or None)
+        session.tick(dt, speed, incline, mass, self._offload_fraction(session),
+                     session.engine.running, None, self._on_deck(session),
+                     vitals=self.band.vitals())
+
+    def _on_deck(self, session: ActiveSession) -> bool:
+        """Is anybody on the deck? Read from the load cells, not the belt.
+
+        Somebody is there while the front of the deck carries at least the gait
+        engine's own minimum (5 kg), or steps are still being counted. With no
+        load-cell data arriving there is no way to tell, so the belt alone
+        counts, as it did before.
+        """
+        now = time.monotonic()
+        fresh = (self.link_state == LinkState.STREAMING and self._last_data
+                 and now - self._last_data <= NO_DATA_AFTER_S)
+        if not fresh:
+            return True
+        engine = session.engine
+        loaded = engine.front_kg >= engine.config.min_front_kg or engine.live()["state"] != "idle"
+        if loaded:
+            session.last_on_deck = now
+            return True
+        return session.last_on_deck is not None and now - session.last_on_deck <= ON_DECK_HOLD_S
+
+    def _offload_fraction(self, session: ActiveSession) -> float:
+        """The weight taken off now: measured at the deck when the pump holds it."""
+        b = self.bws
+        if b.available and b.state is BwsState.HOLDING:
+            measured = b.measured_offload()
+            if measured is not None:
+                return min(max(measured / 100.0, 0.0), 0.95)
+        bws = session.conditions[-1].get("bws_percent")
+        return min(max((bws or 0.0) / 100.0, 0.0), 0.95)
+
+    async def _countdown(self, session: ActiveSession) -> None:
+        remaining = session.remaining_s()
+        if remaining is None:
+            session.ending_soon = False
+            return
+        session.ending_soon = 0 < remaining <= ENDING_WARN_S and not session.time_up
+        if remaining > 0 or session.time_up:
+            return
+        session.time_up = True
+        log_event(log, logging.INFO, "session.time_reached",
+                  "The planned session time is up; slowing the belt down")
+        if self.treadmill.can_control and self.treadmill.running:
+            self._ramp_task = asyncio.create_task(self._ramp_down(session), name="ramp-down")
+
+    async def _ramp_down(self, session: ActiveSession) -> None:
+        """Down to the slowest speed in a few steps, then stop. The pump is not touched.
+
+        Called off the moment more time is added: every step checks that the
+        session is still over.
+        """
+        t = self.treadmill
+
+        def still_ending() -> bool:
+            return (self.sessions.active is session and session.time_up
+                    and t.running and t.can_control and not self._closing_session)
+
+        try:
+            floor = t.start_speed_kph
+            top = t.target_speed_kph or t.reported_speed_kph or floor
+            step = max(0.1, (top - floor) / RAMP_STEPS)
+            speed = top
+            while still_ending() and speed > floor + 1e-6:
+                speed = max(floor, speed - step)
+                await t.set_speed(speed)
+                await asyncio.sleep(RAMP_STEP_S)
+            if still_ending():
+                await t.stop_belt()
+                log_event(log, logging.INFO, "session.belt_stopped_at_time",
+                          "Belt stopped at the end of the planned time")
+        except (TreadmillError, ConnectionError, OSError) as error:
+            log_event(get_logger("ble"), logging.WARNING, "ble.ramp_down_failed",
+                      f"Could not slow the belt at the end of the session: {error}")
+
+    def rate(self, kind: str, value: int) -> dict[str, Any]:
+        """Pain or effort, recorded with what the machine was doing at the time."""
+        session = self.sessions.active
+        if session is None:
+            raise RuntimeError("No session is running.")
+        speed = session.conditions[-1]["speed_kph"]
+        offload = None
+        if self.bws.available and self.bws.state is BwsState.HOLDING:
+            offload = self.bws.measured_offload()
+        if offload is None:
+            offload = session.conditions[-1].get("bws_percent")
+        return session.add_rating(kind, value, speed, offload)
+
+    def extend_session(self, minutes: float) -> None:
+        session = self.sessions.active
+        if session is None:
+            raise RuntimeError("No session is running.")
+        session.extend(minutes)
 
     async def stop_session(self, notes: str = "") -> dict[str, Any]:
         """Stops the belt first, then closes the session.
@@ -323,6 +611,18 @@ class Console:
         report and say nothing.
         """
         self._closing_session = True
+        if self.pace_test is not None:
+            try:
+                self.pace_test.stop()               # saves what there is
+            except Exception as error:
+                log_event(log, logging.WARNING, "pace.test_failed", f"Comfortable speed test: {error}")
+            self.pace_test = None
+        if self.cop_test is not None:
+            try:
+                self.cop_test.stop()                # saves what there is
+            except Exception as error:
+                log_event(log, logging.WARNING, "cop.test_failed", f"COP test: {error}")
+            self.cop_test = None
         try:
             await self.treadmill.end_session()
             # Only now. The chamber is what is carrying the patient, so venting
@@ -332,6 +632,113 @@ class Console:
             self._closing_session = False
             self.height.session_active = False
         return self.sessions.stop(notes)
+
+    async def cancel_session(self) -> dict[str, Any]:
+        """Stops the belt and releases the offload, then discards the session.
+
+        The same safe order as ending one. A COP test in progress is dropped,
+        not saved: nothing of a cancelled session goes into the record.
+        """
+        if self.sessions.active is None:
+            raise RuntimeError("No session is running.")
+        self._closing_session = True
+        self.cop_test = None
+        self.pace_test = None
+        try:
+            await self.treadmill.end_session()
+            await self.bws.end_session()
+        finally:
+            self._closing_session = False
+            self.height.session_active = False
+        return self.sessions.cancel()
+
+    # ---- the COP test ----------------------------------------------------
+
+    async def _cop_progress(self, test: CopTest, job: Any, token: tuple[int, int]) -> None:
+        """The live progress analysis, on a worker thread so the pump and belt
+        loops never wait for it."""
+        try:
+            res, metrics = await asyncio.to_thread(job)
+            test.apply_progress(token, res, metrics)
+        except Exception as error:
+            log_event(log, logging.WARNING, "cop.progress_failed", f"COP test progress: {error}")
+        finally:
+            self._cop_busy = False
+
+    def start_cop_test(self) -> dict[str, Any]:
+        session = self.sessions.active
+        if session is None:
+            raise RuntimeError("Start a session first: the COP test runs inside one.")
+        running = self.cop_test
+        if running is not None and running.session is session and running.state in ("settling", "recording"):
+            raise RuntimeError("A COP test is already running.")
+        patient = session.details.patient_id
+
+        def offload() -> float | None:
+            return round(100 * self._offload_fraction(session), 1)
+
+        def history() -> list[dict[str, Any]]:
+            return self.sessions.cop_history(patient, exclude=session.id)
+
+        self.cop_test = CopTest(session, offload=offload, history=history, inline=False)
+        return self.cop_test.live()
+
+    def stop_cop_test(self) -> dict[str, Any]:
+        test = self.cop_test
+        if test is None or test.session is not self.sessions.active:
+            raise RuntimeError("No COP test is running.")
+        return test.stop()
+
+    def cop_test_live(self) -> dict[str, Any] | None:
+        test = self.cop_test
+        if test is None or test.session is not self.sessions.active:
+            return None
+        return test.live()
+
+    # ---- the comfortable speed test --------------------------------------
+
+    def _new_pace_test(self, session: ActiveSession) -> PaceTest:
+        patient = session.details.patient_id
+        limits = self.treadmill.limits
+
+        def belt() -> float | None:
+            t = self.treadmill
+            if not t.ready or not t.running:
+                return None
+            return t.reported_speed_kph or t.target_speed_kph
+
+        test = PaceTest(
+            session.directory, belt=belt,
+            length_m=self.deck.geometry.length_m, width_m=self.deck.geometry.width_m,
+            min_kph=limits.min_speed_kph, step_kph=limits.speed_step_kph,
+            offload=lambda: round(100 * self._offload_fraction(session), 1),
+            history=lambda: self.sessions.pace_history(patient, exclude=session.id),
+        )
+        test.session = session
+        return test
+
+    def speed_cap_kph(self) -> float | None:
+        """The most the belt may be asked for in the session running now, if less than the machine's."""
+        session = self.sessions.active
+        if session is not None and session.details.kind == "pace-test":
+            return SPEED_LIMIT_KPH
+        return None
+
+    def pace_test_live(self) -> dict[str, Any] | None:
+        test = self.pace_test
+        if test is None or test.session is not self.sessions.active:
+            return None
+        return test.live()
+
+    async def apply_pace(self, kph: float) -> dict[str, Any]:
+        """The therapist's Apply: the suggested speed, sent to the belt."""
+        test = self.pace_test
+        if test is None or test.session is not self.sessions.active:
+            raise RuntimeError("No comfortable speed test is running.")
+        kph = min(kph, SPEED_LIMIT_KPH)
+        await self.treadmill.set_speed(kph)
+        test.record_apply(kph)
+        return test.live()
 
     # ---- the deck, as the offload loop sees it ---------------------------
 
@@ -363,6 +770,7 @@ class Console:
             "belt_height": self.height.available,
             "body_weight_support": self.bws.available,
             "treadmill": self.treadmill.available,
+            "band": self.band.available,
         }
 
     def _samples_per_packet(self) -> int:
@@ -532,7 +940,8 @@ class Console:
             "weight": self.weighing.weight(self.profile) if self.profile is not None else None,
             "capture_ready": self.weighing.ready,
             "simulator": getattr(self.source, "mode", None),
-            "treadmill": self.treadmill.snapshot(),
+            "treadmill": self.treadmill_snapshot(),
+            "band": self.band_snapshot(),
             "height": self.height.snapshot(),
             "bws": self.bws.snapshot(),
             "session": self.sessions.active.live() if self.sessions.active is not None else None,

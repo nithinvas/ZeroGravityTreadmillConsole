@@ -44,7 +44,8 @@ def test_a_bare_machine_reports_what_it_cannot_drive(tmp_path: Path) -> None:
     with TestClient(create_app(console(tmp_path))) as c:
         caps = c.get("/api/status").json()["capabilities"]
 
-    assert caps == {"belt_height": False, "body_weight_support": False, "treadmill": False}
+    assert caps == {"belt_height": False, "body_weight_support": False, "treadmill": False,
+                    "band": False}
 
 
 def test_an_actuator_that_is_fitted_is_reported(tmp_path: Path) -> None:

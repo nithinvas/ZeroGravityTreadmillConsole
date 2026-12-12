@@ -11,16 +11,13 @@ rig takes milliseconds here.
 
 from __future__ import annotations
 
-import asyncio
 import math
 
 import pytest
 
-from treadmill.bws.calibration import (MIN_BASELINE_KG, CalibrationRun, CalPhase,
-                                       Observation)
+from treadmill.bws.calibration import MIN_BASELINE_KG, CalibrationRun, CalPhase, Observation
 from treadmill.bws.chamber import ChamberModel
-from treadmill.bws.controller import (CEILING_PSI, PAUSE_BUDGET_S, STALE_S,
-                                       BwsController, BwsError, BwsState)
+from treadmill.bws.controller import CEILING_PSI, PAUSE_BUDGET_S, STALE_S, BwsController, BwsError, BwsState
 from treadmill.bws.hold import PressureHold
 from treadmill.bws.link import BwsUnavailable
 from treadmill.bws.mapping import MIN_R_SQUARED, OffloadPoint, fit_mapping
@@ -125,7 +122,6 @@ def test_it_does_not_claim_to_be_holding_the_moment_pressure_arrives():
 
 
 def test_drifting_out_of_the_band_stops_it_reporting_a_hold():
-    from treadmill.bws.hold import SETTLE_DWELL_S
     loop = PressureHold(target_psi=0.1843, power=40)
     loop.update(0.1843, 0.0)
     loop.update(0.10, 1.0)                      # a long way below again
@@ -448,16 +444,18 @@ async def test_holding_an_offload_without_a_calibration_is_refused():
 
 @pytest.mark.asyncio
 async def test_pressure_past_the_ceiling_cuts_the_pump_and_latches():
-    h = Harness(body_kg=10.0)
-    await h.controller.tare()
-    await h.advance(3.0)
-    await h.controller.manual_power(100)
-    await h.advance(2.0)
+    # From a hold: driving by hand ignores the sensor altogether (see below).
+    h = Harness()
+    await _holding(h)
     # The simulated chamber tops out at about 0.64 psi, below the ceiling -- so
     # the cut-out is driven with a reading a stiffer real chamber would give.
     h.feed_pressure = False
-    h.controller.on_pressure(PressureSample(0, 50_000,
-                                            h.chamber.params.ambient_psi + 0.95, 1))
+    # Sustained, as a real over-pressure is: a single reading this far from the
+    # last one would be thrown away as corruption.
+    for i in range(14):
+        h.controller.on_pressure(PressureSample(0, 50_000 + 50 * i,
+                                                h.chamber.params.ambient_psi + 0.95, 1))
+        await h.advance(0.05)
     await h.advance(0.2)
     assert h.controller.state is BwsState.FAULT
     assert h.controller.power == 0
@@ -473,13 +471,11 @@ async def test_pressure_past_the_ceiling_cuts_the_pump_and_latches():
 
 
 @pytest.mark.asyncio
-async def test_a_sensor_that_stops_reading_cuts_the_pump():
+async def test_with_the_cut_out_on_a_sensor_that_stops_reading_cuts_the_pump():
     h = Harness()
-    await h.controller.tare()
-    await h.advance(3.0)
-    await h.controller.manual_power(30)
-    await h.advance(1.0)
-    assert h.controller.power == 30
+    h.controller.stop_pump_when_pressure_stops = True   # the optional cut-out
+    await _holding(h)
+    assert h.controller.power > 0
     h.feed_pressure = False
     await h.advance(3.0)
     assert h.controller.state is BwsState.FAULT
@@ -492,12 +488,15 @@ async def test_a_sensor_stuck_at_its_top_is_treated_as_blind_not_as_a_reading():
     # The BMP280 saturates near 1100 hPa and the firmware does not notice. A
     # number that has stopped rising looks exactly like a chamber that has
     # stopped filling, which is the one reading that must never be believed.
+    # Persistently, though: one reading at the top is corruption (below), a run
+    # of them for SUSPECT_PERSIST_S is a sensor that has hit its ceiling.
     h = Harness()
     await h.controller.tare()
     await h.advance(3.0)
     h.feed_pressure = False
-    h.controller.on_pressure(PressureSample(0, 99_999, frames.BMP280_MAX_PSI, 1))
-    await h.advance(0.2)
+    for i in range(20):                      # one second of readings at the top
+        h.controller.on_pressure(PressureSample(0, 99_000 + 50 * i, frames.BMP280_MAX_PSI, 1))
+        await h.advance(0.05)
     assert h.controller.state is BwsState.FAULT
     assert h.controller.power == 0
     assert "top of its range" in h.controller.fault
@@ -536,6 +535,8 @@ async def test_ending_a_session_vents():
 @pytest.mark.asyncio
 async def test_closing_down_vents_even_with_no_session():
     h = Harness()
+    # A reading has to have arrived: the pump never starts blind.
+    await h.advance(0.2)
     await h.controller.manual_power(60)
     await h.controller.aclose()
     assert h.link.commands[-1] == 0
@@ -558,6 +559,8 @@ async def test_aborting_a_calibration_vents_and_says_why():
 async def test_setting_zero_offload_needs_no_calibration_and_cuts_the_pump():
     # Whatever else is broken, "put me back down" must always work.
     h = Harness()
+    # A reading has to have arrived: the pump never starts blind.
+    await h.advance(0.2)
     await h.controller.manual_power(45)
     await h.controller.set_offload(0)
     assert h.controller.power == 0
@@ -674,6 +677,8 @@ async def test_a_command_the_link_took_is_counted_as_sent() -> None:
     link = UsbBwsLink(source)
     controller = BwsController(link, lambda: (80.0, True), clock=lambda: 0.0)
 
+    # A reading has to have arrived: the pump never starts blind.
+    controller.on_pressure(PressureSample(0, 1, 14.7, 1))
     await controller.manual_power(40)
 
     assert controller.snapshot()["commands"] == {"sent": 1, "refused": 0, "queued": 0}
@@ -688,6 +693,8 @@ async def test_a_refused_payload_shows_up_as_refused_not_as_silence() -> None:
     controller = BwsController(UsbBwsLink(source), lambda: (80.0, True),
                                clock=lambda: 0.0)
 
+    # A reading has to have arrived: the pump never starts blind.
+    controller.on_pressure(PressureSample(0, 1, 14.7, 1))
     await controller.manual_power(40)
 
     commands = controller.snapshot()["commands"]
@@ -704,6 +711,7 @@ async def test_the_snapshot_survives_a_link_with_no_counters() -> None:
     # The simulated board and the test fakes offer no send_stats. A missing
     # counter must not take the whole panel down.
     harness = Harness()
+    await harness.advance(0.2)
     await harness.controller.manual_power(30)
 
     assert harness.controller.snapshot()["commands"] == {"sent": 1}
@@ -714,6 +722,7 @@ async def test_a_failed_send_is_not_counted_as_sent() -> None:
     link = FakeLink(fail=True)
     controller = BwsController(link, lambda: (80.0, True), clock=lambda: 0.0)
 
+    controller.on_pressure(PressureSample(0, 1, 14.7, 1))
     with pytest.raises(BwsUnavailable):
         await controller.manual_power(40)
 
@@ -729,6 +738,7 @@ async def test_a_failed_send_is_not_counted_as_sent() -> None:
 @pytest.mark.asyncio
 async def test_a_running_pump_is_re_asserted_while_it_runs() -> None:
     harness = Harness()
+    await harness.advance(0.2)
     await harness.controller.manual_power(40)
     before = len(harness.link.commands)
 
@@ -753,6 +763,7 @@ async def test_the_heartbeat_is_not_counted_as_a_command() -> None:
     # commands_sent answers "did my instruction leave the host"; filling it with
     # heartbeats would make it useless for that.
     harness = Harness()
+    await harness.advance(0.2)
     await harness.controller.manual_power(40)
     await harness.advance(1.0)
 
@@ -762,10 +773,11 @@ async def test_the_heartbeat_is_not_counted_as_a_command() -> None:
 @pytest.mark.asyncio
 async def test_the_heartbeat_stops_when_a_cut_out_stops_the_pump() -> None:
     harness = Harness()
-    await harness.controller.manual_power(40)
+    harness.controller.stop_pump_when_pressure_stops = True   # the optional cut-out
+    await _holding(harness)
     # The real way this happens: the sensor goes quiet while the pump runs.
     harness.feed_pressure = False
-    await harness.advance(1.5)
+    await harness.advance(3.0)                    # past STALE_S: the cut-out fired
     sent_at_fault = len(harness.link.commands)
 
     await harness.advance(1.0)
@@ -779,6 +791,7 @@ async def test_the_heartbeat_stops_when_a_cut_out_stops_the_pump() -> None:
 @pytest.mark.asyncio
 async def test_a_dead_link_does_not_turn_a_heartbeat_into_a_fault() -> None:
     harness = Harness()
+    await harness.advance(0.2)
     await harness.controller.manual_power(40)
     harness.link.fail = True
 
@@ -851,6 +864,7 @@ async def test_a_dropout_shorter_than_the_threshold_is_never_noticed() -> None:
 @pytest.mark.asyncio
 async def test_a_dropout_mid_calibration_pauses_it_rather_than_failing_it() -> None:
     harness = Harness()
+    harness.controller.stop_pump_when_pressure_stops = True   # the optional cut-out
     await harness.advance(1.0)
     await harness.controller.tare()
     await harness.advance(3.0)
@@ -877,6 +891,7 @@ async def test_a_dropout_mid_calibration_pauses_it_rather_than_failing_it() -> N
 async def test_a_sensor_that_never_returns_still_stops_the_run() -> None:
     # Patience has to be finite: somebody is standing in the harness.
     harness = Harness()
+    harness.controller.stop_pump_when_pressure_stops = True   # the optional cut-out
     await harness.advance(1.0)
     await harness.controller.tare()
     await harness.advance(3.0)
@@ -895,6 +910,7 @@ async def test_a_sensor_that_never_returns_still_stops_the_run() -> None:
 async def test_the_pump_stops_the_moment_readings_do_even_while_waiting() -> None:
     # The pause is about keeping the run, not about keeping the pump running.
     harness = Harness()
+    harness.controller.stop_pump_when_pressure_stops = True   # the optional cut-out
     await harness.advance(1.0)
     await harness.controller.tare()
     await harness.advance(3.0)
@@ -1152,3 +1168,215 @@ async def test_a_first_calibration_waits_for_the_chamber_to_empty_and_says_how_l
 
     with pytest.raises(BwsError, match=r"empties by itself in about \d+ s"):
         await h.controller.start_calibration(retare=True)
+
+
+# ---- the default: a silent sensor does not stop the pump --------------------
+#
+# The rig's sensor drops out for seconds at a time, and each dropout was ending
+# the session. Now the pump holds the power it had and control resumes when
+# readings return.
+
+@pytest.mark.asyncio
+async def test_by_default_a_silent_sensor_leaves_a_hand_driven_pump_running() -> None:
+    h = Harness()
+    assert not h.controller.stop_pump_when_pressure_stops
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.manual_power(30)
+    await h.advance(1.0)
+    h.feed_pressure = False
+    await h.advance(60.0)
+    assert h.controller.state is BwsState.MANUAL
+    assert h.controller.power == 30
+    assert h.controller.fault == ""
+    # By hand the sensor plays no part at all, so not even its silence is tracked.
+    assert h.controller.snapshot()["pressure_silent_s"] is None
+
+
+@pytest.mark.asyncio
+async def test_while_silent_the_heartbeat_keeps_the_boards_dead_man_fed() -> None:
+    # The board stops the triac after ~300 ms without hearing from us; holding
+    # the power means saying it, not going quiet.
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.manual_power(30)
+    h.feed_pressure = False
+    await h.advance(3.0)
+    before = len(h.link.commands)
+    await h.advance(2.0)
+    beats = h.link.commands[before:]
+    assert len(beats) >= 8 and set(beats) == {30}
+
+
+@pytest.mark.asyncio
+async def test_a_hold_keeps_its_power_while_silent_and_steers_again_after() -> None:
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.start_calibration()
+    await h.advance(200.0)
+    assert h.controller.calibrated, h.controller.fault
+    await h.controller.set_offload(40.0)
+    await h.advance(30.0)
+    assert h.controller.power > 0
+
+    h.feed_pressure = False
+    await h.advance(3.0)                # silence declared after STALE_S
+    held = h.controller.power
+    await h.advance(20.0)
+    assert h.controller.state is BwsState.HOLDING
+    assert h.controller.power == held, "never steered on a number it cannot see"
+    assert "held" in h.controller.prompt
+
+    h.feed_pressure = True
+    await h.advance(20.0)
+    assert h.controller.state is BwsState.HOLDING
+    assert h.controller.snapshot()["pressure_silent_s"] is None
+    assert h.controller.prompt == ""
+    measured = 100.0 * (1.0 - h._deck()[0] / h.body_kg)
+    assert measured == pytest.approx(40.0, abs=5.0)
+
+
+@pytest.mark.asyncio
+async def test_a_calibration_waits_with_its_pump_held_and_then_finishes() -> None:
+    h = Harness()
+    await h.advance(1.0)
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.start_calibration()
+    await h.advance(15.0)
+    assert h.controller.state is BwsState.CALIBRATING
+    assert h.controller.power > 0
+
+    h.feed_pressure = False
+    await h.advance(3.0)                # silence declared after STALE_S
+    power = h.controller.power
+    assert power > 0
+    await h.advance(60.0)               # far past the old 20 s budget
+    assert h.controller.state is BwsState.CALIBRATING
+    assert h.controller.power == power
+    assert "sensor" in h.controller.prompt.lower()
+
+    h.feed_pressure = True
+    await h.advance(200.0)
+    assert h.controller.state is BwsState.IDLE, h.controller.fault
+    assert h.controller.calibrated, h.controller.fault
+
+
+# ---- impossible readings ------------------------------------------------------
+#
+# 27 Nov 2026, on the rig: single readings of 17.48 and 17.37 psi absolute --
+# above what a BMP280 can report -- with normal readings either side. Each one
+# stopped the pump and ended the hold.
+
+async def _holding(h: Harness) -> None:
+    await h.controller.tare()
+    await h.advance(3.0)
+    await h.controller.start_calibration()
+    await h.advance(200.0)
+    assert h.controller.calibrated, h.controller.fault
+    await h.controller.set_offload(40.0)
+    await h.advance(30.0)
+    assert h.controller.state is BwsState.HOLDING
+
+
+def _inject(h: Harness, psi: float) -> bool:
+    h.device_ms += 1
+    return h.controller.on_pressure(PressureSample(0, h.device_ms, psi, 1))
+
+
+@pytest.mark.asyncio
+async def test_a_single_impossible_reading_is_ignored_and_the_hold_carries_on() -> None:
+    h = Harness()
+    await _holding(h)
+    gauge = h.controller.gauge_psi
+    assert _inject(h, 17.4756) is False          # the real one from the rig
+    assert h.controller.gauge_psi == gauge, "never believed, not even for a tick"
+    await h.advance(10.0)
+    assert h.controller.state is BwsState.HOLDING
+    assert h.controller.fault == ""
+    assert h.controller.snapshot()["readings_ignored"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_jump_no_pump_could_make_is_ignored() -> None:
+    h = Harness()
+    await _holding(h)
+    assert _inject(h, h.controller.absolute_psi + 2.0) is False
+    assert _inject(h, 9.0) is False              # below any air on Earth's surface
+    assert _inject(h, float("nan")) is False
+    await h.advance(5.0)
+    assert h.controller.state is BwsState.HOLDING
+
+
+@pytest.mark.asyncio
+async def test_a_real_change_that_persists_is_believed_after_half_a_second() -> None:
+    # Corruption is one reading; a new level that stays is the new level, and
+    # the ceiling then judges it as usual.
+    h = Harness()
+    await h.controller.tare()
+    await h.advance(3.0)
+    h.feed_pressure = False
+    high = h.controller.ambient_psi + 1.2        # past the 0.85 psi ceiling
+    for _ in range(14):                          # 0.7 s of it
+        h.device_ms += 50
+        h.controller.on_pressure(PressureSample(0, h.device_ms, high, 1))
+        await h.advance(0.05)
+    assert h.controller.gauge_psi == pytest.approx(1.2, abs=1e-6)
+    await h.advance(0.2)
+    assert h.controller.state is BwsState.FAULT
+    assert "limit" in h.controller.fault
+
+
+@pytest.mark.asyncio
+async def test_ordinary_readings_are_all_accepted() -> None:
+    h = Harness()
+    await _holding(h)
+    assert h.controller.snapshot()["readings_ignored"] == 0
+
+
+# ---- never start blind --------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_driving_by_hand_is_independent_of_the_pressure_sensor() -> None:
+    # At the rig team's request: by hand, the sensor plays no part -- it starts
+    # without readings, and nothing the sensor says stops it.
+    h = Harness()
+    h.feed_pressure = False
+    await h.advance(1.0)
+    await h.controller.manual_power(27)            # no reading has ever arrived
+    assert h.controller.state is BwsState.MANUAL and h.controller.power == 27
+    for i in range(20):                            # a saturated sensor, for a second
+        h.controller.on_pressure(PressureSample(0, 10_000 + 50 * i, frames.BMP280_MAX_PSI, 1))
+        await h.advance(0.05)
+    await h.advance(30.0)                          # then silence
+    assert h.controller.state is BwsState.MANUAL
+    assert h.controller.power == 27
+    assert h.controller.fault == ""
+    await h.controller.manual_power(0)             # Pump off still works
+    assert h.controller.power == 0 and h.controller.state is BwsState.IDLE
+
+
+@pytest.mark.asyncio
+async def test_a_hold_and_a_calibration_will_not_start_blind_either() -> None:
+    h = Harness()
+    await _holding(h)
+    await h.controller.set_offload(0)
+    h.feed_pressure = False
+    await h.advance(3.0)
+    with pytest.raises(BwsError, match="No pressure readings"):
+        await h.controller.set_offload(40.0)
+    with pytest.raises(BwsError, match="No pressure readings"):
+        await h.controller.start_calibration()
+    assert h.controller.power == 0
+
+
+@pytest.mark.asyncio
+async def test_a_running_hold_can_still_be_retargeted_through_a_dropout() -> None:
+    h = Harness()
+    await _holding(h)
+    h.feed_pressure = False
+    await h.advance(3.0)
+    await h.controller.set_offload(30.0)       # already holding: allowed
+    assert h.controller.state is BwsState.HOLDING

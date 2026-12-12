@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Protocol
 
 from treadmill.belt import ftms
@@ -19,10 +20,27 @@ from treadmill.belt import ftms
 Notify = Callable[[str, bytes], None]
 
 
+@dataclass(frozen=True, slots=True)
+class FoundTreadmill:
+    """One machine heard advertising the Fitness Machine Service during a scan."""
+
+    name: str
+    address: str
+    #: Signal strength in dBm, when the radio reports it: nearer is less negative.
+    rssi: int | None = None
+
+    def as_dict(self) -> dict[str, object]:
+        return {"name": self.name, "address": self.address, "rssi": self.rssi}
+
+
 class TreadmillLink(Protocol):
     """One connection to one fitness machine."""
 
     name: str
+    #: The one machine to connect to, or None for the first treadmill that answers.
+    address: str | None
+    #: The machine actually connected, while a link is open.
+    connected_address: str | None
 
     async def connect(self, on_notify: Notify) -> str:
         """Finds the machine, subscribes, and returns its advertised name.
@@ -41,6 +59,10 @@ class TreadmillLink(Protocol):
         ...
 
     async def disconnect(self) -> None: ...
+
+    async def scan(self, timeout_s: float) -> list[FoundTreadmill]:
+        """Lists the treadmills in range, nearest first. Raises `TreadmillUnavailable`."""
+        ...
 
     @property
     def connected(self) -> bool: ...
@@ -62,6 +84,7 @@ class SimulatedTreadmill:
     name = "sim"
 
     RAMP_KPH_PER_S = 1.2
+    ADDRESS = "SIM:00:00:00:00:01"
 
     def __init__(self, *, connect_delay_s: float = 0.0, broadcast_s: float = 1.0) -> None:
         self._notify: Notify | None = None
@@ -77,6 +100,11 @@ class SimulatedTreadmill:
         self._last_tick = time.monotonic()
         #: Every frame written, so a test can assert on the wire, not on a mock.
         self.written: list[bytes] = []
+        self.address: str | None = None
+        self.connected_address: str | None = None
+        #: False is a treadmill switched off: it neither advertises nor connects.
+        self.powered = True
+        self.connect_attempts = 0
 
     @property
     def connected(self) -> bool:
@@ -87,18 +115,46 @@ class SimulatedTreadmill:
         return self._belt_kph
 
     async def connect(self, on_notify: Notify) -> str:
+        self.connect_attempts += 1
         if self._connect_delay_s:
             await asyncio.sleep(self._connect_delay_s)
+        if not self.powered:
+            raise TreadmillUnavailable(
+                "No treadmill found. Check it is switched on, within range, and not "
+                "already connected to a phone or tablet.")
+        if self.address is not None and self.address != self.ADDRESS:
+            raise TreadmillUnavailable(f"No treadmill answered at {self.address}.")
         self._notify = on_notify
         self._connected = True
+        self.connected_address = self.ADDRESS
         self._last_tick = time.monotonic()
         if self._broadcast_s > 0:
             self._task = asyncio.create_task(self._broadcast(), name="sim-treadmill")
         return "Simulated treadmill"
 
+    async def scan(self, timeout_s: float) -> list[FoundTreadmill]:
+        if not self.powered:
+            return []
+        return [FoundTreadmill("Simulated treadmill", self.ADDRESS, -48)]
+
+    def lose_connection(self) -> None:
+        """The radio link dropped (switched off, out of range) without a goodbye.
+
+        The belt carries on at whatever it was doing, exactly as a real machine
+        does: losing the console does not stop the motor.
+        """
+        self._connected = False
+        self._controlled = False
+        self.connected_address = None
+        self.powered = False
+        if self._task is not None:
+            self._task.cancel()
+            self._task = None
+
     async def disconnect(self) -> None:
         self._connected = False
         self._controlled = False
+        self.connected_address = None
         if self._task is not None:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

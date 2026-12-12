@@ -37,6 +37,7 @@ COLUMNS = (
     "main_cadence",
     "main_step_length",
     "main_stride_length",
+    "kind",
 )
 
 NUMERIC = {
@@ -51,8 +52,15 @@ NUMERIC = {
 }
 
 
+#: Columns added after the first schema, each by its own migration step.
+ADDED_LATER = ("kind",)
+
+
 def _schema() -> str:
-    cols = ",\n    ".join(f"{c} {'REAL' if c in NUMERIC else 'TEXT'}" for c in COLUMNS)
+    """The first schema. Later columns come from their own steps, so a new
+    database and an upgraded one end up identical."""
+    cols = ",\n    ".join(f"{c} {'REAL' if c in NUMERIC else 'TEXT'}"
+                          for c in COLUMNS if c not in ADDED_LATER)
     return f"CREATE TABLE IF NOT EXISTS sessions (\n    {cols},\n    PRIMARY KEY (id)\n)"
 
 
@@ -65,7 +73,11 @@ class SessionIndex:
             # deleted and rebuilt from the session folders, so a schema change
             # here needs no migration path -- but it still carries a version, so
             # a future change can tell an old cache from a new one.
-            db_module.migrate(db, [(1, _schema())], "sessions")
+            db_module.migrate(db, [
+                (1, _schema()),
+                # Diagnostic tests apart from therapy. Older rows are therapy.
+                (2, "ALTER TABLE sessions ADD COLUMN kind TEXT"),
+            ], "sessions")
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -116,9 +128,20 @@ class SessionIndex:
         date_to: str | None = None,
         limit: int = 50,
         offset: int = 0,
+        kind: str | None = None,
+        quick: bool = False,
     ) -> list[dict[str, Any]]:
-        where: list[str] = []
+        # A cancelled session is kept on disk, never shown or compared.
+        where: list[str] = ["COALESCE(status, '') != 'cancelled'"]
         args: list[Any] = []
+        if kind == "therapy":
+            where.append("COALESCE(kind, 'therapy') = 'therapy'")
+        elif kind:
+            where.append("kind = ?")
+            args.append(kind)
+        if quick:
+            # A quick session has a name and no record behind it.
+            where.append("COALESCE(patient_id, '') = ''")
         if q.strip():
             for word in q.lower().split():
                 like = f"%{word}%"
@@ -188,4 +211,5 @@ def index_row(meta: dict[str, Any], summary: dict[str, Any], folder: str) -> dic
         "main_cadence": main["cadence_spm"]["median"] if main else None,
         "main_step_length": main["step_length_m"]["median"] if main else None,
         "main_stride_length": main["stride_length_m"]["median"] if main else None,
+        "kind": details.get("kind") or "therapy",
     }

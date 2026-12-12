@@ -104,3 +104,22 @@ test("no refusals reads as none refused rather than as nothing at all", () => {
   }} />);
   expect(screen.getByText(/none refused/)).toBeInTheDocument();
 });
+
+test("while the sensor is silent the panel says the pump is held, not stopped", () => {
+  render(<OffloadPanel bws={{ ...BWS_CALIBRATED, pressure_fresh: false, pressure_silent_s: 12,
+                              stops_pump_without_pressure: false }} />);
+  expect(screen.getByText(/none for 12 s — pump held/)).toBeInTheDocument();
+  expect(screen.getByText(/stop arriving, the pump keeps running/i)).toBeInTheDocument();
+});
+
+test("the pressure sensor log has its own section", () => {
+  render(<OffloadPanel bws={BWS_CALIBRATED} />);
+  expect(screen.getByRole("heading", { name: /pressure sensor log/i })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: /pressure packets/i })).toBeInTheDocument();
+});
+
+test("driving by hand says plainly that the pressure sensor is not used", () => {
+  render(<OffloadPanel bws={BWS_CALIBRATED} />);
+  expect(screen.getByText(/play no part here/i)).toBeInTheDocument();
+  expect(screen.getByText(/except when driving by hand/i)).toBeInTheDocument();
+});

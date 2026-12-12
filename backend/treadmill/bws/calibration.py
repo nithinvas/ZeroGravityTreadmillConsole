@@ -120,7 +120,6 @@ HOLD_S = 2.0
 MIN_BAND_KG = 1.5
 BAND_FRACTION_OF_BASELINE = 0.02
 
-MAX_RETRIES_PER_POINT = 3
 POINT_TIMEOUT_S = 60.0
 RUN_TIMEOUT_S = 420.0
 SEAT_TIMEOUT_S = 90.0
@@ -227,7 +226,6 @@ class CalibrationRun:
     #: Averaging the pressure over the same window makes both describe the
     #: same stretch of time.
     _pressures: list[tuple[float, float]] = field(default_factory=list)
-    _next_step_s: float = 0.0
     #: The controller for seat and every point. One instance, carried across
     #: targets so each starts from where the last one left the pumps.
     _pi: PI = field(default_factory=PI)
@@ -300,7 +298,6 @@ class CalibrationRun:
         if seconds <= 0:
             return
         self._phase_started_s += seconds
-        self._next_step_s += seconds
         if self._started_s is not None:
             self._started_s += seconds
         if self._inside_since_s is not None:

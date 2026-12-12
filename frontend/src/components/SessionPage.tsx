@@ -5,6 +5,7 @@ import type { Snapshot, SessionLive, SessionSummary, TreadmillState } from "../t
 import { LiveChart } from "./LiveChart";
 import { HeightPanel } from "./HeightPanel";
 import { LiveGaitChart } from "./LiveGaitChart";
+import { BandPanel } from "./BandPanel";
 import { TreadmillPanel } from "./TreadmillPanel";
 
 const ACTIVITIES = ["walk", "jog", "run"];
@@ -47,6 +48,7 @@ export function SessionPage({ snapshot, onOpenReport, onCalibrate }: Props) {
       <SessionSetup snapshot={snapshot} onCalibrate={onCalibrate} />
       <HeightPanel height={snapshot.height} />
       <TreadmillPanel treadmill={snapshot.treadmill} />
+      <BandPanel band={snapshot.band} />
     </div>
   );
 }

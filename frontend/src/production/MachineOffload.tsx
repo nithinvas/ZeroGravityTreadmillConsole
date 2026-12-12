@@ -188,15 +188,18 @@ export function calibratedHere(b: BwsState, calStartedAt: number | null): boolea
 /** Whether the session may start, and if not, why -- in the operator's words. */
 export function offloadReady(b: BwsState, bws: number, calStartedAt: number | null):
     { ok: boolean; why: string } {
-  if (b.state === "fault") return { ok: false, why: "Clear the pump fault first." };
   if (b.state === "taring" || b.state === "calibrating") {
     return { ok: false, why: "Wait for the calibration to finish." };
   }
+  // No offload: the session can start whatever happened to the calibration --
+  // failed, abandoned, or a pump fault -- as long as the pump is off. That is
+  // what "Skip offloading" relies on.
   if (bws === 0) {
     return b.power_percent === 0
       ? { ok: true, why: "" }
       : { ok: false, why: "Waiting for the pump to switch off." };
   }
+  if (b.state === "fault") return { ok: false, why: "Clear the pump fault first." };
   if (!calibratedHere(b, calStartedAt)) return { ok: false, why: "Calibrate for this patient first." };
   if (b.state !== "holding" || b.target_offload !== bws) {
     return { ok: false, why: `Choose ${bws}% again to apply it.` };
@@ -264,7 +267,9 @@ export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStar
   const steps = calibrationSteps(b, here);
   // The run's own prompt is the current one; the console-level prompt can be
   // left over from the tare.
-  const livePrompt = b.state === "taring" ? b.prompt : cal?.prompt ?? "";
+  // ...except while the sensor is silent: then the console's "waiting, pump
+  // held" is what is true, and the run's last prompt is not.
+  const livePrompt = b.state === "taring" || b.pressure_silent_s ? b.prompt : cal?.prompt ?? "";
   const failed = !running && !here && calStartedAt !== null && cal !== null
     && (cal.phase === "failed" || cal.phase === "aborted")
     ? (cal.error || (cal.phase === "aborted" ? "Calibration was stopped." : "Calibration failed."))
@@ -272,16 +277,30 @@ export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStar
       ? `The readings did not make a straight line: ${b.mapping.quality.problem}`
       : null;
 
-  const send = async (path: string, body?: object) => {
+  const send = async (path: string, body?: object): Promise<boolean> => {
     setBusy(true);
     setError(null);
     try {
       await postJson(path, body ?? {});
+      return true;
     } catch (e) {
       setError((e as Error).message);
+      return false;
     } finally {
       setBusy(false);
     }
+  };
+
+  // After a failed calibration or a hold the board dropped: clear the fault
+  // (pump off) and go again in one tap, instead of hunting for the right order.
+  const rearm = () => send("/api/bws/rearm");
+  const rearmAndCalibrate = async () => {
+    if (b.state === "fault" && !(await rearm())) return;
+    await calibrate();
+  };
+  const rearmAndHold = async () => {
+    if (!(await rearm())) return;
+    await send("/api/bws/offload", { percent: bws });
   };
 
   const calibrate = async () => {
@@ -357,14 +376,37 @@ export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStar
       </div>
 
       {error && <div className="prod-error" role="alert">{error}</div>}
+      {b.pressure_silent_s != null && b.state !== "fault" && (
+        <div className="prod-error" role="alert">
+          No pressure readings from the board for {Math.round(b.pressure_silent_s)} s. The pump
+          is held at {b.power_percent}% until they return — press <strong>Pump off</strong> if
+          this goes on.
+        </div>
+      )}
       {b.state === "fault" && (
         <div className="prod-error" role="alert">
-          {b.fault}
-          <button className="prod-btn" style={{ marginLeft: 12 }} disabled={busy}
-                  onClick={() => void send("/api/bws/rearm")}>Clear</button>
+          <div><strong>The pump was stopped.</strong> {b.fault}</div>
+          <div style={{ display: "flex", gap: 10, marginTop: 10, flexWrap: "wrap" }}>
+            {/* A hold lost to a board drop keeps its calibration: resume it.
+                Otherwise the calibration is what has to be done again. */}
+            {here && bws > 0 ? (
+              <button className="prod-btn primary" disabled={busy} onClick={() => void rearmAndHold()}>
+                Clear and hold {bws}% again
+              </button>
+            ) : (
+              <button className="prod-btn primary" disabled={busy} onClick={() => void rearmAndCalibrate()}>
+                Clear and calibrate again
+              </button>
+            )}
+            <button className="prod-btn" disabled={busy} onClick={() => void rearm()}>
+              Clear and re-arm
+            </button>
+          </div>
         </div>
       )}
 
+      {/* Side by side on a wide screen, so the step fits without scrolling. */}
+      <div className="mo-cols">
       {/* ---- 1. calibrate ---- */}
       <div className="prod-card">
         <div className="prod-eyebrow">1 · Calibrate for this patient</div>
@@ -374,6 +416,7 @@ export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStar
         </p>
         {/* Until this patient is calibrated: once it is, they know. */}
         {!here && !running && <CalibrateGuide />}
+        <div className="mo-calrow">
         <div style={{ display: "flex", gap: 12, alignItems: "center", marginTop: 10, flexWrap: "wrap" }}>
           {running ? (
             <button className="prod-btn" disabled={busy} onClick={() => void send("/api/bws/calibrate/abort")}>
@@ -393,9 +436,19 @@ export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStar
           )}
         </div>
         {(running || !m) && <StepList steps={steps} prompt={running ? livePrompt : ""} />}
-        {failed && (
+        </div>
+        {failed && b.state !== "fault" && (
           <div className="prod-error" role="alert" style={{ marginTop: 12 }}>
-            {failed} Nothing from this attempt is used; calibrate again.
+            <div>{failed} Nothing from this attempt is used.</div>
+            <div style={{ display: "flex", gap: 10, marginTop: 10, flexWrap: "wrap", alignItems: "center" }}>
+              <button className="prod-btn primary" disabled={busy || chamberFull}
+                      onClick={() => void rearmAndCalibrate()}>
+                Clear and calibrate again
+              </button>
+              <span className="muted" style={{ fontSize: 13 }}>
+                Or skip offloading and start the session at full weight.
+              </span>
+            </div>
           </div>
         )}
         {m && !running && (
@@ -474,6 +527,7 @@ export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStar
             );
           })}
         </div>
+      </div>
       </div>
     </div>
   );

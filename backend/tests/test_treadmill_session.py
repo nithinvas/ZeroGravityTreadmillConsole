@@ -148,7 +148,8 @@ def test_the_belt_stopped_at_its_own_console_is_recorded_too(tmp_path: Path) -> 
 
 
 def test_belt_commands_are_refused_clearly_when_nothing_is_connected(tmp_path: Path) -> None:
-    console, _ = console_with_treadmill(tmp_path)
+    console, machine = console_with_treadmill(tmp_path)
+    machine.powered = False   # the console connects by itself to anything switched on
     with TestClient(create_app(console)) as c:
         for path, body in (
             ("/api/treadmill/start", None),

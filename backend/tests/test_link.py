@@ -305,7 +305,8 @@ def test_the_firmware_s_rate_table_is_the_one_we_index_into():
     # it now starts at index 2 -- the rate the bench board has always run at.
     assert frames.SAMPLE_RATES_HZ[2] == pytest.approx(976.5625)
     assert frames.SAMPLE_RATES_HZ[3] == pytest.approx(1953.125)
-    assert frames.FIRMWARE_DEFAULT_RATE_INDEX == 2
+    assert frames.SAMPLE_RATES_HZ[0] == pytest.approx(244.140625)
+    assert frames.FIRMWARE_DEFAULT_RATE_INDEX == 0
     assert frames.nearest_rate_index(976.7137) == 2
     with pytest.raises(ValueError):
         frames.set_sample_rate(len(frames.SAMPLE_RATES_HZ))

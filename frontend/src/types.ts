@@ -65,6 +65,8 @@ export interface Snapshot {
   capture_ready: boolean;
   simulator: "walking" | "static" | "empty" | null;
   treadmill: TreadmillState;
+  /** The patient's wrist band. Missing from consoles older than the band. */
+  band?: BandState;
   height: HeightState;
   bws: BwsState;
   capabilities: Capabilities;
@@ -84,6 +86,56 @@ export interface Capabilities {
   /** The air pump, pressure sensor and balloon. Prototype hardware; false today. */
   body_weight_support: boolean;
   treadmill: boolean;
+  band?: boolean;
+}
+
+/**
+ * The wrist band's latest readings. Each comes with its age: a reading older
+ * than two minutes is reported as none.
+ */
+export interface Vitals {
+  registered: boolean;
+  connected: boolean;
+  /** On a wrist (from skin temperature); null while not connected. */
+  worn: boolean | null;
+  measuring: boolean;
+  /** Worn, but no heart rate or SpO2 for a minute: loose, or the sensor cannot see the skin. */
+  no_data?: boolean;
+  heart_rate_bpm: number | null;
+  heart_rate_age_s: number | null;
+  spo2_percent: number | null;
+  spo2_age_s: number | null;
+  /** Wrist skin temperature, not core body temperature. */
+  skin_temp_c: number | null;
+  skin_temp_age_s: number | null;
+}
+
+/** The wrist band: one per console, registered on the Service screen. */
+export interface BandState extends Vitals {
+  available: boolean;
+  backend: string | null;
+  state: "not_registered" | "idle" | "connecting" | "ready" | "failed";
+  detail: string;
+  device_name: string;
+  address: string | null;
+  connected_address: string | null;
+  auto_connect: boolean;
+  link_lost: boolean;
+  /** The link dropped while somebody was wearing the band. */
+  lost_while_worn?: boolean;
+  retry_in_s: number | null;
+  scanning: boolean;
+  battery_percent: number | null;
+  steps: number | null;
+  registered_name?: string;
+}
+
+export interface FoundBand {
+  name: string;
+  address: string;
+  rssi: number | null;
+  registered: boolean;
+  connected: boolean;
 }
 
 /** One point the calibration sweep stopped at and recorded. */
@@ -114,6 +166,10 @@ export interface BwsState {
   ambient_psi: number | null;
   /** The sensor truly updates about four times a second. False means it stopped. */
   pressure_fresh: boolean;
+  /** Seconds without a new reading while the pump is in use; null while they arrive. */
+  pressure_silent_s?: number | null;
+  /** Whether missing readings switch the pump off. False on the rig since 27 Nov 2026. */
+  stops_pump_without_pressure?: boolean;
   /** The reading has hit the top of the sensor's range and means nothing. */
   saturated: boolean;
   tared: boolean;
@@ -217,9 +273,31 @@ export interface TreadmillState {
   reported_speed_kph: number | null;
   target_incline_percent: number | null;
   reported_incline_percent: number | null;
+  /** From the treadmill's own sensor, when it has one. */
+  heart_rate_bpm?: number | null;
   limits: TreadmillLimits;
   session_start_speed_kph: number;
   last_error: string;
+  /** False after an operator's Disconnect: the console then stops reconnecting. */
+  auto_connect?: boolean;
+  /** A working link dropped by itself. The belt runs on without the console. */
+  link_lost?: boolean;
+  /** Seconds until the next automatic attempt, while waiting for one. */
+  retry_in_s?: number | null;
+  scanning?: boolean;
+  /** The treadmill this console is pinned to; null means the first one found. */
+  address?: string | null;
+  connected_address?: string | null;
+  /** The name it was chosen under on the Service screen. */
+  chosen_name?: string;
+}
+
+export interface FoundTreadmill {
+  name: string;
+  address: string;
+  rssi: number | null;
+  chosen: boolean;
+  connected: boolean;
 }
 
 export interface GaitLive {
@@ -248,6 +326,8 @@ export interface SessionDetails {
   notes: string;
   /** The surgeon's weight-bearing limit for the operated leg, in kg. */
   weight_bearing_limit_kg?: number | null;
+  /** "therapy", or the assessment this session is, e.g. "cop-test". */
+  kind?: string;
 }
 
 export interface Condition {
@@ -287,8 +367,48 @@ export interface SessionLive {
   walking_s: number;
   distance_m: number;
   recent_steps: StepRow[];
+  /** Whether the console was driving the belt when the session began. */
+  belt_controlled?: boolean;
   feet: FeetLive;
   weight_bearing: WeightBearing;
+  /** The Operation page: countdown, energy, belt distance, pain and effort. */
+  operation?: OperationLive;
+}
+
+export interface Rating {
+  t_s: number;
+  kind: "pain" | "effort";
+  value: number;
+  speed_kph: number | null;
+  offload_percent: number | null;
+  note: string;
+}
+
+export interface OperationLive {
+  /** The planned time, extended by "+5 min"; null means no countdown. */
+  planned_s: number | null;
+  /** Seconds the belt has been moving: what the countdown counts. */
+  active_s: number;
+  /** Belt time with somebody on the deck; distance and energy count only then. */
+  walking_s?: number;
+  on_deck?: boolean;
+  remaining_s: number | null;
+  /** Within 10 s of the end: the belt is about to be slowed and stopped. */
+  ending_soon: boolean;
+  time_up: boolean;
+  /** An estimate (ACSM equation, corrected for offload): show with "≈". */
+  kcal: number;
+  belt_distance_m: number;
+  laps: number;
+  pace_min_per_km: number | null;
+  average_mets: number | null;
+  heart_rate_bpm: number | null;
+  /** From the wrist band; null when there is none. */
+  vitals?: Vitals | null;
+  pain: Rating | null;
+  pain_baseline: number | null;
+  effort: Rating | null;
+  ratings: Rating[];
 }
 
 /**
@@ -375,8 +495,24 @@ export interface WeightBearingSummary extends WeightBearing {
   };
 }
 
+export interface OperationSummary {
+  kcal: number;
+  belt_distance_m: number;
+  moving_s: number;
+  average_speed_kph: number | null;
+  average_mets: number | null;
+  planned_s: number | null;
+  pain_start: number | null;
+  pain_peak: number | null;
+  pain_end: number | null;
+  effort_peak: number | null;
+  ratings: Rating[];
+}
+
 export interface SessionSummary {
   weight_bearing?: WeightBearingSummary;
+  /** Sessions recorded before 28 Nov 2026 have none. */
+  operation?: OperationSummary;
   blocks: Block[];
   steps_total: number;
   steps_accepted: number;
@@ -406,6 +542,102 @@ export interface SessionRow {
   main_stride_length: number | null;
 }
 
+// ---- COP butterfly test -----------------------------------------------------------
+
+/** The walk drawn relative to the patient: x = sideways from the middle of their
+ *  own foot lanes, y = front/back from their own average, both in cm. */
+export interface CopPlot {
+  trace: ([number, number, number] | null)[];
+  /** [t, kind, foot landed on, included in the result] */
+  steps: [number, "walk" | "jog" | "unclear", "L" | "R", boolean][];
+  crossings?: [number, number][];
+}
+
+export interface CopKde {
+  area50_cm2: number;
+  area95_cm2: number;
+  half_cm: number;
+  grid: number[][];
+  points_cm: [number, number][];
+}
+
+export interface CopMetrics {
+  quality: {
+    rate_hz: number; rate_band: "full" | "normal" | "reduced" | "refused";
+    strides: number; target: number; enough: boolean;
+    steps: Record<string, number>; jog_share: number; belt_known: boolean;
+    body_weight_kg: number | null; reason: string;
+  };
+  load: { left_pct?: number; right_pct?: number; asymmetry_pct?: number; more_on?: string };
+  legs: {
+    line_left_cm?: number | null; line_right_cm?: number | null; line_is_foot_frame?: boolean;
+    line_symmetry_index?: number | null;
+    step_time_left_s?: number | null; step_time_right_s?: number | null;
+    single_support_left_s?: number | null; single_support_right_s?: number | null;
+  };
+  crossings: {
+    n?: number; lateral_symmetry_cm?: number | null; lateral_sd_cm?: number | null;
+    ap_sd_cm?: number | null; step_width_cm?: number | null; outside_lanes?: number;
+    kde?: CopKde;
+  };
+  drift: { available: boolean };
+  plot?: CopPlot;
+}
+
+export type CopVerdict = "good" | "watch" | "notable" | "unknown";
+
+export interface CopAnswer {
+  key: "load" | "legs" | "consistency" | "balance" | "irregular";
+  question: string;
+  answer: string;
+  verdict: CopVerdict;
+  basis: string[];
+  rule: string;
+  sources: string[];
+}
+
+export interface CopSource { key: string; title: string; url: string; used_for: string }
+
+export interface CopPart {
+  id: number;
+  test: number;
+  part: number;
+  status: "complete" | "too_short";
+  ended_because: string;
+  speed_kph: number | null;
+  offload_pct: number | null;
+  started_at: string;
+  duration_s: number;
+  rate_hz: number;
+  metrics: CopMetrics;
+  analysis: { answers: CopAnswer[]; notes: string[]; sources: CopSource[]; disclaimer: string };
+}
+
+export interface CopPartSummary {
+  id: number; test: number; part: number; status: string;
+  speed_kph: number | null; offload_pct: number | null; strides: number; duration_s: number;
+  verdicts: Record<string, CopVerdict>;
+}
+
+export interface CopTestLive {
+  test_id: number;
+  state: "settling" | "recording" | "done" | "stopped";
+  settle_remaining_s: number | null;
+  elapsed_s: number | null;
+  max_s: number;
+  target_strides: number;
+  min_strides: number;
+  strides: number;
+  status: "walking" | "transition" | "jogging" | "unknown" | null;
+  jogging: boolean;
+  rate_hz: number | null;
+  rate_band: string | null;
+  speed_kph: number | null;
+  plot: CopPlot | null;
+  parts: CopPartSummary[];
+  result: CopPart | null;
+}
+
 export interface SessionReport {
   meta: {
     id: string;
@@ -427,6 +659,59 @@ export interface SessionReport {
   steps: StepRow[];
   trace: { time_s: number[]; tl_kg: number[]; tr_kg: number[]; br_kg: number[]; bl_kg: number[]; total_kg: number[] };
   feet: FeetTrace;
+  /** Saved COP test parts, oldest first (absent from older sessions). */
+  cop_tests?: CopPart[];
+  /** The comfortable speed test, when this session was one. */
+  pace_test?: PaceSaved | null;
+}
+
+/** What the comfortable speed test suggests trying next. */
+export interface PaceSuggestion {
+  kph: number;
+  change: "faster" | "slower";
+  /** What the walker seems to want, before the step limit and the ceiling. */
+  wants_kph: number;
+  /** The walker wants more than this test allows. */
+  limited: boolean;
+}
+
+export interface PaceResult {
+  kph: number;
+  /** Stopped by the test's ceiling rather than found below it. */
+  capped: boolean;
+  estimate_kph: number;
+  offload_percent: number | null;
+  found_at_s: number;
+}
+
+export interface PaceTestLive {
+  state: "waiting" | "warmup" | "finding" | "found";
+  limit_kph: number;
+  belt_kph: number | null;
+  steps: number;
+  warmup_left_s: number;
+  warmup_restarted: boolean;
+  /** Just after a speed change: the walker is adjusting, nothing is judged. */
+  settling: boolean;
+  measured_steps: number;
+  needed_steps: number;
+  wants_kph: number | null;
+  suggestion: PaceSuggestion | null;
+  matched_s: number | null;
+  match_needed_s: number;
+  result: PaceResult | null;
+  warning: { kind: "rails" | "back" | "no_steps"; text: string; todo: string } | null;
+  /** This patient's previous result, to compare against. */
+  last: { session_id: string; started_at: string | null; kph: number | null; offload_percent: number | null } | null;
+  saved: boolean;
+}
+
+export interface PaceSaved {
+  status: "complete" | "incomplete";
+  started_at: string;
+  result: PaceResult | null;
+  applies: { t: number; kph: number; from_kph: number | null }[];
+  warmup_pos_m: number | null;
 }
 
 export type CalibrationState = "ok" | "missing" | "firmware_mismatch";
@@ -493,11 +778,3 @@ export interface RecordingMeta {
   transfers: number;
 }
 
-export interface LogEntry {
-  ts: string;
-  level: "debug" | "info" | "warning" | "error";
-  component: string;
-  event: string;
-  msg: string;
-  [key: string]: unknown;
-}

@@ -654,7 +654,7 @@ journalctl -u treadmill-kiosk -f
 
 `treadmill logs` is a small command shipped in the package: it follows the journal and prints the JSON fields as readable, colour-coded lines, filtered by component and level.
 
-**In the app:** Technician → Logs shows a live stream from an in-memory buffer of the last 5,000 records, with filters by level and component, a pause button, and Save to USB. It sits behind the technician PIN, because logs contain device and session detail.
+**In the app:** Technician → Logs shows a live stream from an in-memory buffer of the last 5,000 records, with filters by level and component, a pause button, and Save to USB. It sits behind the settings PIN, because logs contain device and session detail.
 
 **Changing verbosity without a restart:** the Logs panel (or `POST /api/logging` with a component and level) changes a level immediately. It reverts to the default on the next restart, so a forgotten DEBUG setting cannot fill the disk.
 

@@ -69,6 +69,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         make_treadmill(args),
         make_height(args, source),
         make_bws(args, source),
+        make_band(args),
     )
     ui_dir = default_ui_dir()
     if ui_dir is None:
@@ -188,6 +189,26 @@ def make_treadmill(args: argparse.Namespace) -> Any:
         return TreadmillController(SimulatedTreadmill())
     from treadmill.belt.ble_link import BleTreadmillLink
     return TreadmillController(BleTreadmillLink(address=args.treadmill_address))
+
+
+def make_band(args: argparse.Namespace) -> Any:
+    """Builds the wrist-band controller: the real radio, a simulated band, or none.
+
+    With the real radio and no band registered it never connects to anything:
+    a band is registered on the Service screen (or with --band-address).
+    """
+    from treadmill.band.controller import BandController
+
+    kind = getattr(args, "band", "none")
+    if kind == "none":
+        return BandController(None)
+    if kind == "sim":
+        from treadmill.band.link import SimulatedBand
+        band = SimulatedBand()
+        band.address = args.band_address or SimulatedBand.ADDRESS
+        return BandController(band)
+    from treadmill.band.link import BleBandLink
+    return BandController(BleBandLink(address=args.band_address))
 
 
 # ---------------------------------------------------------------- probe
@@ -410,6 +431,10 @@ def main(argv: list[str] | None = None) -> int:
                        help="treadmill control: real Bluetooth, a simulated machine, or none")
     serve.add_argument("--treadmill-address",
                        help="connect to this Bluetooth address instead of the first treadmill found")
+    serve.add_argument("--band", choices=["ble", "sim", "none"], default="ble",
+                       help="wrist band (heart rate, SpO2): real Bluetooth, a simulated band, or none")
+    serve.add_argument("--band-address",
+                       help="the band to use until one is registered on the Service screen")
     serve.add_argument("--log-level", default="info", choices=["debug", "info", "warning", "error"])
     serve.set_defaults(func=cmd_serve)
 
@@ -437,11 +462,30 @@ def main(argv: list[str] | None = None) -> int:
     backup.add_argument("--data-dir", default=str(default_data_dir()))
     backup.set_defaults(func=cmd_backup)
 
+    pin = sub.add_parser("settings-pin", help="clear a forgotten settings PIN")
+    pin.add_argument("--clear", action="store_true",
+                     help="forget the PIN, so the next visit to Settings sets a new one")
+    pin.add_argument("--data-dir", default=str(default_data_dir()))
+    pin.set_defaults(func=cmd_settings_pin)
+
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
     except KeyboardInterrupt:
         return 130
+
+
+def cmd_settings_pin(args: argparse.Namespace) -> int:
+    """The way back from a forgotten settings PIN: run at the machine, never over the screen."""
+    from treadmill.people.settings_pin import SettingsPin
+
+    pin = SettingsPin(Path(args.data_dir).expanduser() / "settings-pin.json")
+    if not args.clear:
+        print("A settings PIN is set." if pin.is_set() else "No settings PIN is set yet.")
+        return 0
+    print("Settings PIN cleared. The next visit to Settings asks for a new one."
+          if pin.clear() else "No settings PIN was set.")
+    return 0
 
 
 def cmd_backup(args: argparse.Namespace) -> int:

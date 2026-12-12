@@ -17,7 +17,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from treadmill.belt import ftms
-from treadmill.belt.link import Notify, TreadmillUnavailable
+from treadmill.belt.link import FoundTreadmill, Notify, TreadmillUnavailable
 from treadmill.logs import get_logger, log_event
 
 if TYPE_CHECKING:
@@ -55,6 +55,7 @@ class BleTreadmillLink:
         #: A fixed address pins the console to one machine in a room with several.
         self.address = address
         self.scan_timeout_s = scan_timeout_s
+        self.connected_address: str | None = None
         self._client: BleakClient | None = None
 
     @property
@@ -107,6 +108,7 @@ class BleTreadmillLink:
             raise ConnectionError(f"{label} does not expose the Fitness Machine Service.")
 
         self._client = client
+        self.connected_address = str(getattr(device, "address", "")) or None
         for characteristic in ftms.NOTIFY_CHARACTERISTICS:
             try:
                 # bleak writes the 0x2902 descriptor itself, and picks indication
@@ -117,6 +119,32 @@ class BleTreadmillLink:
                 log_event(log, logging.WARNING, "ble.subscribe_failed",
                           f"Could not subscribe to {characteristic}: {error}")
         return str(label)
+
+    async def scan(self, timeout_s: float) -> list[FoundTreadmill]:
+        """Every machine advertising the Fitness Machine Service, nearest first.
+
+        Run while connected too: BlueZ and CoreBluetooth both scan alongside an
+        open link. A machine already connected to us usually stops advertising,
+        so the caller adds the connected one itself.
+        """
+        try:
+            from bleak import BleakScanner
+            from bleak.exc import BleakError
+        except ImportError as error:  # pragma: no cover - depends on the host
+            raise TreadmillUnavailable("The Bluetooth library is not installed on this machine.") from error
+        try:
+            seen = await BleakScanner.discover(timeout=timeout_s, return_adv=True)
+        except (BleakError, OSError) as error:  # pragma: no cover - radio off, permission denied
+            raise TreadmillUnavailable(
+                f"Could not scan for treadmills: {error}. Check Bluetooth is switched on.") from error
+        found: list[FoundTreadmill] = []
+        for device, adv in seen.values():
+            if ftms.FITNESS_MACHINE_SERVICE not in [u.lower() for u in adv.service_uuids]:
+                continue
+            name = adv.local_name or getattr(device, "name", None) or device.address
+            found.append(FoundTreadmill(str(name), str(device.address), adv.rssi))
+        found.sort(key=lambda f: -(f.rssi if f.rssi is not None else -999))
+        return found
 
     async def write(self, payload: bytes) -> None:
         client = self._client
@@ -139,6 +167,7 @@ class BleTreadmillLink:
 
     async def disconnect(self) -> None:
         client, self._client = self._client, None
+        self.connected_address = None
         if client is None:
             return
         try:

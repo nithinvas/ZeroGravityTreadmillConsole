@@ -161,8 +161,11 @@ curl -s localhost:8080/api/status
 finds the device but cannot open it *while the service is stopped*, that is the
 udev rule not yet applied — reboot once.
 
-**The treadmill.** Switch it on, make sure no phone or tablet is paired with it,
-then tap **Check connection** on the console. Or from the shell:
+**The treadmill.** Switch it on and make sure no phone or tablet is connected
+to it — it accepts one connection at a time. The console finds it by itself
+within a few seconds (top bar: "Treadmill connected") and reconnects whenever
+the link drops: quickly at first, then once a minute. If it does not, the top
+bar says why and has a **Connect** button. Or from the shell:
 
 ```bash
 curl -s -XPOST localhost:8080/api/treadmill/connect | head -c 300
@@ -197,10 +200,21 @@ The two worth knowing:
 - `TREADMILL_SOURCE=sim` runs the appliance against a simulated board, so the
   screen, the kiosk and the treadmill can be commissioned before the hardware is
   on the bench.
-- `TREADMILL_EXTRA_ARGS=--treadmill-address AA:BB:CC:DD:EE:FF` pins one
-  treadmill. **Do this in any clinic with more than one machine in range** — the
+- **Pin the treadmill in any clinic with more than one machine in range** — the
   console otherwise connects to the first treadmill that answers, which may be
-  the one in the next room. Find the address with `bluetoothctl scan on`.
+  the one in the next room. Do it on **Service → Session → Which treadmill**
+  (scan, then **Use this one**); the choice is kept in
+  `/var/lib/treadmill/treadmill.json` and survives upgrades. The older
+  `TREADMILL_EXTRA_ARGS=--treadmill-address AA:BB:CC:DD:EE:FF` still works as the
+  starting value, but a choice made on screen replaces it.
+- **Register the machine's wrist band** (JCVital V8: heart rate, SpO2, skin
+  temperature) on **Service → Session → Wrist band**: close the band's phone
+  app, **Scan for bands**, then **Register to this machine**. The console
+  connects to that band only and to no other, so two machines in one room each
+  read their own band; label the band with its machine and the code at the end
+  of its name (`JCV8B C939D3`). Kept in `/var/lib/treadmill/band.json`. With no
+  band registered the console connects to none. `--band none` turns the band off
+  entirely; `--band-address` gives a starting band before one is registered.
 
 ## Where things live
 

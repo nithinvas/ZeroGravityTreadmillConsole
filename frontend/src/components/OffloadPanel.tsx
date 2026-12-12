@@ -2,6 +2,7 @@ import { useState } from "react";
 import { postJson } from "../api";
 import { fmtNum } from "../format";
 import type { BwsState } from "../types";
+import { PressureLog } from "./PressureLog";
 
 /**
  * Bringing the air pump up, and watching it work.
@@ -88,9 +89,18 @@ export function OffloadPanel({ bws: b }: { bws: BwsState }) {
           </li>
           <li>
             Pressure is cut automatically above{" "}
-            <strong>{fmtNum(b.ceiling_psi, 2)} psi</strong>, if the readings stop
-            arriving, or if the board disconnects. That is host-side only.
+            <strong>{fmtNum(b.ceiling_psi, 2)} psi</strong>
+            {b.stops_pump_without_pressure ? ", if the readings stop arriving," : ""} or
+            if the board disconnects — <strong>except when driving by hand</strong>,
+            which ignores the pressure sensor. That is host-side only.
           </li>
+          {!b.stops_pump_without_pressure && (
+            <li>
+              If the pressure readings <strong>stop arriving, the pump keeps running</strong>{" "}
+              at the power it had. Nothing watches the chamber until they return —
+              stop the pump yourself if they do not.
+            </li>
+          )}
           <li>Bring the rig up with a weighted dummy before anybody is zipped in.</li>
         </ul>
       </div>
@@ -121,7 +131,9 @@ export function OffloadPanel({ bws: b }: { bws: BwsState }) {
                  value={b.measured_offload === null ? "—" : fmtNum(b.measured_offload, 1)}
                  unit="% from the load cells" />
         <Readout label="Readings" value={b.pressure_fresh ? "arriving" : "stopped"}
-                 unit="about 4 a second" tone={b.pressure_fresh ? "" : "warn"} />
+                 unit={b.pressure_silent_s ? `none for ${fmtNum(b.pressure_silent_s, 0)} s — pump held`
+                   : "about 4 a second"}
+                 tone={b.pressure_fresh ? "" : "warn"} />
         {/* The board acknowledges no command, so this is the only way to tell a
             pump that ignored an order from one that never received it. */}
         <Readout label="Commands out" value={String(b.commands?.sent ?? 0)}
@@ -155,6 +167,12 @@ export function OffloadPanel({ bws: b }: { bws: BwsState }) {
         the deck do. The number is a <em>phase delay</em>, not a power — the
         firmware computes <code>9000 − 70 × percent</code> microseconds, so it is
         strongly non-linear and 1–9% does nothing at all on 60 Hz mains.
+      </p>
+      <p className="prompt" role="note">
+        Pressure readings play no part here: the pump starts and keeps running
+        whatever the sensor reports, with <strong>no {fmtNum(b.ceiling_psi, 2)} psi
+        cut-out</strong>. Watch the chamber yourself. Pump off, and the board
+        disconnecting, still stop it.
       </p>
       {!acknowledged ? (
         <label className="row" style={{ gap: 8 }}>
@@ -283,6 +301,15 @@ export function OffloadPanel({ bws: b }: { bws: BwsState }) {
       {!b.calibrated && (
         <p className="muted">Calibrate first — without the line there is no pressure to aim for.</p>
       )}
+
+      <h3>5 · Pressure sensor log</h3>
+      <p className="muted">
+        Every packet the board sends, newest first — about 20 a second. <em>Gap</em> is
+        the board&apos;s own clock since the previous packet: about 50 ms is normal,
+        amber is over 0.25 s, red is over 2.5 s. The value itself changes only about
+        4 times a second, so runs of the same number are normal.
+      </p>
+      <PressureLog />
     </section>
   );
 }

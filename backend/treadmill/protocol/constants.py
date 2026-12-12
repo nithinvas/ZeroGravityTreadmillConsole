@@ -53,9 +53,13 @@ ADC_MAX = (1 << 23) - 1
 # yet confirmed against the wiring: press one corner at a time to check.
 CHANNEL_NAMES = ("TL", "TR", "BR", "BL")
 
-# What the bench board delivers: OSR 4096 against an 8.000 MHz ADC clock, which
-# the October recordings confirm at 976.71 Sa/s observed. The firmware the team
-# sent selects OSR 2048 at startup instead, so it would arrive at 1953.125 until
-# the host sends ADC_SET_SAMPLE_RATE. Only a starting guess either way: every
-# judgement uses the observed rate.
+# The load cells run at 976.5625 Sa/s: OSR 4096 against this board's 8.000 MHz
+# ADC clock, three samples to a packet. The firmware team confirmed ~945 Sa/s
+# (345 packets/s including pressure) on 10 December 2026.
+#
+# This number is not only a guess for timing. With the link firmware the
+# console *sends* it to the board (ADC_SET_SAMPLE_RATE) on every connect, so it
+# decides the rate the ADC actually runs at. From 27 November until 10 December
+# it said 244.14 (OSR 16384), which quietly held the board at a quarter of the
+# rate its firmware was set to. Change it only together with the firmware.
 DEFAULT_NOMINAL_RATE_HZ = 976.5625

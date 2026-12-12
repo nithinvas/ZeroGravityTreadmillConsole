@@ -35,8 +35,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from treadmill.bws.calibration import (MIN_BASELINE_KG, CalibrationRun, CalPhase,
-                                       Observation)
+from treadmill.bws.calibration import MIN_BASELINE_KG, CalibrationRun, CalPhase, Observation
 from treadmill.bws.hold import HINT_FRACTION, PressureHold
 from treadmill.bws.link import BwsLink, BwsUnavailable
 from treadmill.bws.mapping import OffloadMapping, fit_mapping
@@ -71,6 +70,27 @@ CEILING_PSI = 0.85
 #: Absolute reading this close to the sensor's top means the number has stopped
 #: meaning anything. The firmware does not detect this; we must.
 SATURATION_MARGIN_PSI = 0.05
+
+#: Readings that cannot be real are thrown away, as if they never arrived.
+#:
+#: Seen on the rig on 27 November 2026 with the pump running: single readings of
+#: 17.48 and 17.37 psi absolute -- above the 15.95 psi a BMP280 can physically
+#: report -- with normal readings 50 ms either side. The bytes were corrupted
+#: on the I2C wires by pump noise. Each one used to stop the pump as a
+#: "saturated sensor" and end the hold.
+#:
+#: A reading is impossible if it is not a number, below PLAUSIBLE_MIN_PSI
+#: absolute (the air at 3000 m), at or above the sensor's top, or further from
+#: the last good reading than MAX_JUMP_PSI plus MAX_SLEW_PSI_PER_S times the
+#: time between them -- far quicker than the pump or the leak can move a chamber.
+PLAUSIBLE_MIN_PSI = 10.0
+MAX_JUMP_PSI = 0.5
+MAX_SLEW_PSI_PER_S = 1.0
+#: How long impossible readings may keep coming before they are believed.
+#: Corruption is a single reading; a real change persists. After this long a
+#: run of readings at the sensor's top is a saturated sensor (the pump stops),
+#: and a run at a new level is the new level (and the ceiling then judges it).
+SUSPECT_PERSIST_S = 0.5
 #: No new reading for this long with the pump running is a fault. Four sensor
 #: periods: long enough to ride out a dropped packet, short enough that a wedged
 #: I2C read does not leave the pump going for a second.
@@ -92,6 +112,22 @@ STALE_S = 2.5
 #: survivable -- but finite, because a sensor that never returns must not leave
 #: a calibration waiting indefinitely with a patient standing in the harness.
 PAUSE_BUDGET_S = 20.0
+
+#: Whether a stop in the pressure readings switches the pump off.
+#:
+#: Off since 27 November 2026, at the rig team's request: the sensor drops out
+#: for seconds at a time during sessions (0.3 s to 50 s logged on 26 November),
+#: and every dropout over STALE_S was ending the session. With this off, a
+#: silent sensor changes nothing the pump is doing: the power is held where it
+#: was -- never raised on a reading nobody can see -- and control picks up
+#: again when readings return. A calibration waits, pump held, rather than
+#: failing.
+#:
+#: What that gives up, stated plainly: while the sensor is silent the 0.85 psi
+#: ceiling is judging a frozen number, so nothing in software watches the
+#: chamber. A sensor that never comes back leaves the pump at its last power
+#: until someone stops it. Set True to restore the cut-out.
+STOP_PUMP_WHEN_PRESSURE_STOPS = False
 #: How long a tare takes, and how quiet it has to be.
 TARE_WINDOW_S = 2.0
 TARE_MAX_SPREAD_PSI = 0.02
@@ -161,6 +197,9 @@ class BwsController:
         #: measure against -- which is exactly where it was needed most.
         self._manual_reference_kg: float | None = None
         self._paused_total_s = 0.0
+        self.stop_pump_when_pressure_stops = STOP_PUMP_WHEN_PRESSURE_STOPS
+        #: When the readings went quiet with the pump in use; None while fresh.
+        self._blind_since_s: float | None = None
         self.target_offload: float | None = None
         self.mapping: OffloadMapping | None = None
         self.run: CalibrationRun | None = None
@@ -171,6 +210,13 @@ class BwsController:
 
         self._last_device_ms: int | None = None
         self._fresh_at: float | None = None
+        #: The last reading believed, and when; what a new one is judged against.
+        self._good_psi: float | None = None
+        self._good_at: float | None = None
+        #: When the current run of impossible readings began; None if none.
+        self._suspect_since: float | None = None
+        #: Readings thrown away as impossible, since the console started.
+        self.readings_ignored = 0
         self._tare_samples: list[float] = []
         self._tare_until = 0.0
         #: A calibration waiting for a fresh tare to finish, and its targets
@@ -229,6 +275,10 @@ class BwsController:
             "absolute_psi": None if self.absolute_psi is None else round(self.absolute_psi, 3),
             "ambient_psi": None if self.ambient_psi is None else round(self.ambient_psi, 3),
             "pressure_fresh": self._pressure_fresh(),
+            "pressure_silent_s": (None if self._blind_since_s is None else
+                                  round(self._clock() - self._blind_since_s + STALE_S, 1)),
+            "stops_pump_without_pressure": self.stop_pump_when_pressure_stops,
+            "readings_ignored": self.readings_ignored,
             "saturated": self.saturated,
             "tared": self.tared,
             "calibrated": self.calibrated,
@@ -257,19 +307,76 @@ class BwsController:
 
     # ---- pressure in ------------------------------------------------------
 
-    def on_pressure(self, sample: PressureSample) -> None:
-        """Called for every pressure packet. Most are repeats of the last one."""
+    def on_pressure(self, sample: PressureSample) -> bool:
+        """Called for every pressure packet. False if it was thrown away.
+
+        A repeat of the last measurement is not new, but is not wrong either:
+        it counts as accepted. An impossible reading is ignored entirely -- it
+        does not count as fresh, so a run of them looks like silence -- unless
+        impossible readings keep coming for SUSPECT_PERSIST_S.
+        """
         if sample.device_ms == self._last_device_ms:
-            return      # the same measurement again; the sensor has not moved on
+            return True     # the same measurement again; the sensor has not moved on
         self._last_device_ms = sample.device_ms
-        self._fresh_at = self._clock()
+        now = self._clock()
+        psi = sample.psi
+        at_top = math.isfinite(psi) and psi >= frames.BMP280_MAX_PSI - SATURATION_MARGIN_PSI
+        if self._impossible(psi, now):
+            if self._suspect_since is None:
+                self._suspect_since = now
+                log_event(log, logging.WARNING, "bws.reading_ignored",
+                          f"Ignored an impossible pressure reading of {psi:.3f} psi absolute"
+                          + ("" if self._good_psi is None
+                             else f" (the last good one was {self._good_psi:.3f})"),
+                          psi=round(psi, 4) if math.isfinite(psi) else str(psi))
+            self.readings_ignored += 1
+            if now - self._suspect_since < SUSPECT_PERSIST_S or not math.isfinite(psi):
+                return False
+            if at_top:
+                # Persistently at the top: the sensor really is saturated.
+                self.saturated = True
+                return False
+            log_event(log, logging.WARNING, "bws.reading_level_accepted",
+                      f"Pressure readings have stayed near {psi:.3f} psi for "
+                      f"{SUSPECT_PERSIST_S:g} s; taking that as the real level")
+        self._suspect_since = None
+        self._good_psi = psi
+        self._good_at = now
+        self._fresh_at = now
         self._pressure_seen = True
-        self.absolute_psi = sample.psi
-        self.saturated = sample.psi >= frames.BMP280_MAX_PSI - SATURATION_MARGIN_PSI
+        self.absolute_psi = psi
+        self.saturated = at_top
         if self.ambient_psi is not None:
-            self.gauge_psi = sample.psi - self.ambient_psi
+            self.gauge_psi = psi - self.ambient_psi
         if self.state is BwsState.TARING:
-            self._tare_samples.append(sample.psi)
+            self._tare_samples.append(psi)
+        return True
+
+    def _impossible(self, psi: float, now: float) -> bool:
+        if not math.isfinite(psi) or psi < PLAUSIBLE_MIN_PSI:
+            return True
+        if psi >= frames.BMP280_MAX_PSI - SATURATION_MARGIN_PSI:
+            return True
+        if self._good_psi is None or self._good_at is None:
+            return False
+        allowed = MAX_JUMP_PSI + MAX_SLEW_PSI_PER_S * max(0.0, now - self._good_at)
+        return abs(psi - self._good_psi) > allowed
+
+    def _require_pressure(self) -> None:
+        """Never start pumping without a live pressure reading.
+
+        For holds and calibration, which steer on pressure. (Driving by hand
+        does not use the sensor at all.) Missing readings no longer stop a pump
+        that is already running (see STOP_PUMP_WHEN_PRESSURE_STOPS); starting
+        one of these blind is different: on
+        27 Nov 2026 the pump was driven at 27% with the sensor silent since
+        before the console started -- no reading at all, so neither the
+        ceiling nor the controller could see the chamber.
+        """
+        if not self._pressure_fresh():
+            raise BwsError("No pressure readings are arriving from the board, so the "
+                           "pump will not start. Unplug the board's USB-C, plug it back "
+                           "in, and try again.")
 
     def _pressure_fresh(self) -> bool:
         return (self._fresh_at is not None
@@ -281,6 +388,10 @@ class BwsController:
             return
         self._last_device_ms = None
         self._fresh_at = None
+        self._blind_since_s = None
+        self._good_psi = None
+        self._good_at = None
+        self._suspect_since = None
         self.gauge_psi = None
         self.absolute_psi = None
         if self.power > 0 or self.state in (BwsState.CALIBRATING, BwsState.HOLDING,
@@ -350,6 +461,8 @@ class BwsController:
         await self._heartbeat(now)
         if self.state is BwsState.IDLE:
             return
+        if self._paused_since_s is not None and self.state is BwsState.CALIBRATING:
+            return      # a calibration held still, pump as it was, until readings return
 
         if self.state is BwsState.TARING:
             self._tick_tare(now)
@@ -379,6 +492,13 @@ class BwsController:
 
     async def _cut_out_if_needed(self) -> bool:
         """The four things that stop the pump. Checked before anything drives it."""
+        if self.state is BwsState.MANUAL:
+            # Driving by hand is independent of the pressure sensor, at the rig
+            # team's request (27 Nov 2026): the sensor's dropouts, corrupted
+            # readings and false saturation kept stopping bring-up runs. No
+            # pressure check applies -- not the ceiling either. What still
+            # stops it: Pump off, and the board disconnecting.
+            return False
         if self.saturated:
             await self._fail("The pressure sensor has reached the top of its range, "
                              "so its reading can no longer be trusted. The pump is off.")
@@ -388,6 +508,9 @@ class BwsController:
                 f"Chamber pressure reached {self.gauge_psi:.2f} psi, past the "
                 f"{CEILING_PSI:.2f} psi limit this console allows. The pump is off.")
             return True
+        if not self.stop_pump_when_pressure_stops:
+            self._ride_out_silence()
+            return False
         # Note the pause itself counts as a reason to keep looking: stopping the
         # pump sets power to 0, so a test on power alone would find nothing
         # wrong on the very next tick and let the run march on blind.
@@ -414,6 +537,51 @@ class BwsController:
         if self.state is BwsState.MANUAL:
             return False     # a technician is driving; no automatic behaviour
         return False
+
+    def _ride_out_silence(self) -> None:
+        """A silent sensor, with the cut-out switched off: keep going, say so.
+
+        Nothing is commanded here. Holding needs nothing -- `_tick_hold` never
+        adjusts on a stale reading, so the power stays where it was -- and
+        manual never adjusts anyway. A calibration is paused (the tick stops
+        short of stepping it) but its pump is not touched, and the heartbeat
+        keeps running so the board's own dead-man does not stop it either.
+        """
+        now = self._clock()
+        in_use = self.power > 0 or self.state in (BwsState.CALIBRATING, BwsState.HOLDING)
+        silent = in_use and self._pressure_seen and not self._pressure_fresh()
+        if silent and self._blind_since_s is None:
+            self._blind_since_s = now
+            log_event(log, logging.WARNING, "bws.pressure_silent",
+                      f"No new pressure reading for {STALE_S:g} s; the pump is held at "
+                      f"{self.power}% until readings return",
+                      power_percent=self.power, state=self.state.value)
+        elif not silent and self._blind_since_s is not None:
+            lasted = now - self._blind_since_s + STALE_S
+            self._blind_since_s = None
+            if self._pressure_fresh():
+                log_event(log, logging.INFO, "bws.pressure_back",
+                          f"Pressure readings are back after about {lasted:.1f} s",
+                          seconds=round(lasted, 1), power_percent=self.power)
+            else:
+                # The pump stopped while the sensor was still silent. Saying
+                # "back" here once sent us looking for readings that never came.
+                log_event(log, logging.WARNING, "bws.pressure_still_silent",
+                          f"The pump stopped with the pressure readings still missing "
+                          f"(silent for about {lasted:.1f} s)",
+                          seconds=round(lasted, 1))
+            if self.state is BwsState.HOLDING:
+                self.prompt = ""
+        if not silent:
+            return
+        if self.state is BwsState.CALIBRATING and self.run is not None:
+            if self._paused_since_s is None:
+                self._paused_since_s = now
+            self.prompt = ("Waiting for the pressure sensor. The pump is held where it "
+                           "was; calibration carries on when readings return.")
+        elif self.state is BwsState.HOLDING:
+            self.prompt = ("No pressure readings from the board. The pump is held where "
+                           "it was until they return.")
 
     # ---- taring -----------------------------------------------------------
 
@@ -485,6 +653,7 @@ class BwsController:
                 raise BwsError("Already measuring the room pressure; one moment.")
             if not retare and not self.tared:
                 raise BwsError("Tare the pressure sensor before calibrating.")
+            self._require_pressure()
             reading = self.deck_reader()
             if reading is None:
                 raise BwsError("The load cells are not calibrated, so the console "
@@ -545,6 +714,9 @@ class BwsController:
             self.run.start_seated(baseline_kg)
         self.state = BwsState.CALIBRATING
         self.fault = ""
+        # A pause left over from an earlier run must not freeze this one.
+        self._paused_since_s = None
+        self._paused_total_s = 0.0
         # The tare's "do not touch the shorts" otherwise stayed on screen all
         # through seating, because a step only ever sets a prompt, never clears
         # one.
@@ -642,6 +814,8 @@ class BwsController:
                 target_psi = self.mapping.pressure_for(percent)
             except ValueError as error:
                 raise BwsError(str(error)) from error
+            if self.hold is None:
+                self._require_pressure()
             self.target_offload = float(percent)
             hint = self.mapping.power_hint_for(percent)
             if self.hold is None:
@@ -660,7 +834,7 @@ class BwsController:
         if hold is None or self.gauge_psi is None:
             return
         if not self._pressure_fresh():
-            return         # the cut-out above handles a running pump going blind
+            return         # hold the power we have; never steer on a stale number
         power = hold.update(self.gauge_psi, now)
         if power is not None and power != self.power:
             await self._command(power)
@@ -689,7 +863,11 @@ class BwsController:
             return self.snapshot()
 
     async def manual_power(self, percent: int) -> dict[str, Any]:
-        """Technician bring-up: drive the triac directly, cut-outs still live."""
+        """Technician bring-up: drive the triac directly.
+
+        Independent of the pressure sensor: starts with or without readings,
+        and nothing the sensor reports stops it (see _cut_out_if_needed).
+        """
         async with self._lock:
             self._require_available()
             if self.state in (BwsState.CALIBRATING, BwsState.HOLDING):

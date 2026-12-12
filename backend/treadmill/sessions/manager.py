@@ -19,8 +19,9 @@ import csv
 import datetime as dt
 import json
 import logging
-import time
+import re
 import sqlite3
+import time
 import uuid
 from collections import deque
 from dataclasses import asdict, dataclass
@@ -30,17 +31,19 @@ from typing import Any, TextIO
 from treadmill import __version__
 from treadmill import db as db_module
 from treadmill.calibration.profile import CalibrationProfile
+from treadmill.cop.runner import load_parts
 from treadmill.device.base import Transfer
 from treadmill.gait.decompose import StreamingDecomposer
-from treadmill.gait.weightbearing import WeightBearingTracker
 from treadmill.gait.engine import GaitEngine, Step
+from treadmill.gait.pace import load as load_pace
 from treadmill.gait.speed import SpeedTimeline
+from treadmill.gait.weightbearing import WeightBearingTracker
 from treadmill.logs import get_logger, log_event
 from treadmill.processor import Sample
-from treadmill.protocol.constants import USB_PRODUCT_ID, USB_VENDOR_ID
+from treadmill.protocol.constants import USB_PRODUCT_ID, USB_VENDOR_ID, Protocol
+from treadmill.sessions.energy import EnergyMeter, pace_min_per_km
 from treadmill.sessions.index import SessionIndex, index_row
 from treadmill.sessions.summary import summarize
-from treadmill.protocol.constants import Protocol
 from treadmill.storage.raw_format import VERSION, RawHeader, RawWriter
 
 log = get_logger("session")
@@ -71,6 +74,14 @@ STEP_FIELDS = (
     "reasons",
 )
 ACTIVITIES = ("walk", "jog", "run")
+#: What a session is for. Therapy is walking as treatment; an assessment
+#: measures how someone walks and treats nothing, so its record is listed, shown
+#: and compared apart from the therapy sessions.
+KINDS = ("therapy", "cop-test", "pace-test")
+#: Pain is the Numeric Pain Rating Scale, effort the Borg CR10; both 0-10.
+RATING_KINDS = ("pain", "effort")
+#: One lap of a standard running track, for the "laps" figure.
+LAP_M = 400.0
 
 
 @dataclass(frozen=True)
@@ -94,6 +105,15 @@ class SessionDetails:
     #: otherwise. Every weight in the session is measured at the deck either way.
     bws_applied_by_machine: bool = False
     notes: str = ""
+    #: The session plan from the wizard's Verify step. The countdown counts the
+    #: belt's moving time against this; None means no countdown.
+    planned_duration_s: float | None = None
+    start_speed_kph: float | None = None
+    start_incline_percent: float | None = None
+    #: Pain before starting, 0-10 (Numeric Pain Rating Scale), if asked.
+    baseline_pain: int | None = None
+    #: One of KINDS: a therapy session, or an assessment.
+    kind: str = "therapy"
 
     def __post_init__(self) -> None:
         if not self.patient_name.strip() and not self.patient_id.strip():
@@ -102,6 +122,44 @@ class SessionDetails:
             raise ValueError("Belt speed must be between 0 and 25 km/h.")
         if self.activity not in ACTIVITIES:
             raise ValueError(f"Activity must be one of {', '.join(ACTIVITIES)}.")
+        if self.planned_duration_s is not None and not 0 < self.planned_duration_s <= 4 * 3600:
+            raise ValueError("A planned session is between 1 second and 4 hours.")
+        if self.baseline_pain is not None and not 0 <= self.baseline_pain <= 10:
+            raise ValueError("Pain is scored 0 to 10.")
+        if self.kind not in KINDS:
+            raise ValueError(f"A session is one of {', '.join(KINDS)}.")
+
+
+class VitalsStats:
+    """Running figures for the wrist band's readings over one session."""
+
+    def __init__(self) -> None:
+        self.hr: list[int] = []
+        self.spo2: list[int] = []
+        self.temp: list[float] = []
+
+    def add(self, hr: int | None, spo2: int | None, temp: float | None) -> None:
+        if hr is not None:
+            self.hr.append(int(hr))
+        if spo2 is not None:
+            self.spo2.append(int(spo2))
+        if temp is not None:
+            self.temp.append(float(temp))
+
+    def summary(self) -> dict[str, Any] | None:
+        if not (self.hr or self.spo2 or self.temp):
+            return None
+        def mean(xs: list[float]) -> float | None:
+            return round(sum(xs) / len(xs), 1) if xs else None
+        return {
+            "heart_rate_mean": mean(self.hr),
+            "heart_rate_min": min(self.hr) if self.hr else None,
+            "heart_rate_max": max(self.hr) if self.hr else None,
+            "spo2_mean": mean(self.spo2),
+            "spo2_min": min(self.spo2) if self.spo2 else None,
+            "skin_temp_mean": mean(self.temp),
+            "readings": max(len(self.hr), len(self.spo2), len(self.temp)),
+        }
 
 
 class ActiveSession:
@@ -145,6 +203,8 @@ class ActiveSession:
         self._trace_csv = csv.writer(self._trace_file)
         self._trace_csv.writerow(("time_s", "tl_kg", "tr_kg", "br_kg", "bl_kg", "total_kg"))
         self.feet = StreamingDecomposer()
+        #: Load-cell spacing this session was recorded with (Settings → COP).
+        self.deck: dict[str, Any] | None = None
         # Body weight comes from the record, never from the deck: a patient on
         # the handrails puts part of their weight through their arms, and a
         # deck-derived body weight would make every percentage flatter
@@ -163,9 +223,29 @@ class ActiveSession:
         self._trace_n = 0
         self._trace_next = start_us + TRACE_INTERVAL_US
         self._last_flush = time.monotonic()
+        #: Energy and belt distance, added second by second by the console.
+        self.energy = EnergyMeter()
+        self.heart_rate_bpm: int | None = None
+        #: The wrist band's latest readings (see `BandController.vitals`).
+        self.vitals: dict[str, Any] = {}
+        self.vitals_stats = VitalsStats()
+        #: Whether anybody was on the deck at the last tick.
+        self.on_deck = True
+        #: When the deck last carried somebody (monotonic), for riding out a lifted foot.
+        self.last_on_deck: float | None = None
+        self._current_speed = 0.0
+        #: Pain (NRS) and effort (Borg CR10) as the therapist taps them.
+        self.ratings: list[dict[str, Any]] = []
+        #: The countdown: a warning before the end, and the end itself.
+        self.ending_soon = False
+        self.time_up = False
+        #: The planned time, which "+5 min" extends; the details keep the original.
+        self.planned_s: float | None = details.planned_duration_s
         self.add_condition(
             details.speed_kph, details.activity, details.bws_percent, "start", details.incline_percent
         )
+        if details.baseline_pain is not None:
+            self.add_rating("pain", details.baseline_pain, None, details.bws_percent, note="before")
 
     # ---- conditions --------------------------------------------------------
 
@@ -194,6 +274,127 @@ class ActiveSession:
         self.engine.set_condition(condition_id)
         self._write_meta("recording")
         return condition
+
+    # ---- the clock, energy and ratings ------------------------------------
+
+    def tick(self, dt_s: float, speed_kph: float, incline_percent: float, mass_kg: float | None,
+             offload_fraction: float, running: bool, heart_rate_bpm: int | None = None,
+             on_deck: bool = True, vitals: dict[str, Any] | None = None) -> None:
+        """One second of the session, as the console saw it."""
+        self.on_deck = on_deck
+        self.energy.add(dt_s, speed_kph, incline_percent, mass_kg, offload_fraction, running, on_deck)
+        if vitals is not None:
+            self.vitals = vitals
+            heart_rate_bpm = vitals.get("heart_rate_bpm")
+            self._record_vitals(vitals, dt_s)
+        self.heart_rate_bpm = heart_rate_bpm
+        self._current_speed = speed_kph
+
+    def _record_vitals(self, vitals: dict[str, Any], dt_s: float) -> None:
+        """Writes a row to vitals.csv for every second that brought a new reading."""
+        def fresh(key: str, age_key: str) -> Any:
+            age = vitals.get(age_key)
+            return vitals.get(key) if age is not None and age <= dt_s + 0.5 else None
+
+        hr = fresh("heart_rate_bpm", "heart_rate_age_s")
+        spo2 = fresh("spo2_percent", "spo2_age_s")
+        temp = fresh("skin_temp_c", "skin_temp_age_s")
+        if hr is None and spo2 is None and temp is None:
+            return
+        self.vitals_stats.add(hr, spo2, temp)
+        t_s = round(time.monotonic() - self.started_monotonic, 1)
+        with (self.directory / "vitals.csv").open("a", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            if f.tell() == 0:
+                w.writerow(("t_s", "heart_rate_bpm", "spo2_percent", "skin_temp_c"))
+            w.writerow((t_s, "" if hr is None else hr, "" if spo2 is None else spo2,
+                        "" if temp is None else temp))
+
+    def remaining_s(self) -> float | None:
+        if self.planned_s is None:
+            return None
+        return max(0.0, self.planned_s - self.energy.moving_s)
+
+    def extend(self, minutes: float) -> None:
+        """More time: the countdown resumes, and an ending in progress is called off."""
+        if minutes <= 0:
+            raise ValueError("Add at least a minute.")
+        base = max(self.planned_s or 0.0, self.energy.moving_s)
+        self.planned_s = base + minutes * 60.0
+        self.time_up = False
+        self.ending_soon = False
+        self._write_meta("recording")
+
+    def add_rating(self, kind: str, value: int, speed_kph: float | None,
+                   offload_percent: float | None, note: str = "") -> dict[str, Any]:
+        if kind not in RATING_KINDS:
+            raise ValueError(f"A rating is one of {', '.join(RATING_KINDS)}.")
+        if not 0 <= int(value) <= 10:
+            raise ValueError("Ratings are 0 to 10.")
+        rating = {
+            "t_s": round(time.monotonic() - self.started_monotonic, 1),
+            "kind": kind,
+            "value": int(value),
+            "speed_kph": speed_kph,
+            "offload_percent": None if offload_percent is None else round(offload_percent, 1),
+            "note": note,
+        }
+        self.ratings.append(rating)
+        with (self.directory / "ratings.csv").open("a", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            if f.tell() == 0:
+                w.writerow(("t_s", "kind", "value", "speed_kph", "offload_percent", "note"))
+            w.writerow([rating[k] for k in ("t_s", "kind", "value", "speed_kph",
+                                            "offload_percent", "note")])
+        return rating
+
+    def _latest(self, kind: str) -> dict[str, Any] | None:
+        return next((r for r in reversed(self.ratings) if r["kind"] == kind), None)
+
+    def _operation(self) -> dict[str, Any]:
+        speed = self._current_speed
+        pace = pace_min_per_km(speed)
+        pains = [r for r in self.ratings if r["kind"] == "pain"]
+        baseline = pains[0]["value"] if pains else None
+        return {
+            "planned_s": self.planned_s,
+            "active_s": round(self.energy.moving_s, 1),
+            "walking_s": round(self.energy.walking_s, 1),
+            "on_deck": self.on_deck,
+            "remaining_s": None if self.remaining_s() is None else round(self.remaining_s() or 0.0, 1),
+            "ending_soon": self.ending_soon,
+            "time_up": self.time_up,
+            "kcal": round(self.energy.kcal, 1),
+            "belt_distance_m": round(self.energy.distance_m, 1),
+            "laps": round(self.energy.distance_m / LAP_M, 2),
+            "pace_min_per_km": None if pace is None else round(pace, 2),
+            "average_mets": None if self.energy.average_mets is None else round(self.energy.average_mets, 2),
+            "heart_rate_bpm": self.heart_rate_bpm,
+            "vitals": self.vitals or None,
+            "pain": self._latest("pain"),
+            "pain_baseline": baseline,
+            "effort": self._latest("effort"),
+            "ratings": self.ratings[-40:],
+        }
+
+    def _operation_summary(self) -> dict[str, Any]:
+        pains = [r["value"] for r in self.ratings if r["kind"] == "pain"]
+        efforts = [r["value"] for r in self.ratings if r["kind"] == "effort"]
+        return {
+            "kcal": round(self.energy.kcal, 1),
+            "belt_distance_m": round(self.energy.distance_m, 1),
+            "moving_s": round(self.energy.moving_s, 1),
+            "average_speed_kph": (round(self.energy.distance_m / self.energy.moving_s * 3.6, 2)
+                                  if self.energy.moving_s > 0 else None),
+            "average_mets": None if self.energy.average_mets is None else round(self.energy.average_mets, 2),
+            "planned_s": self.planned_s,
+            "pain_start": pains[0] if pains else None,
+            "pain_peak": max(pains) if pains else None,
+            "pain_end": pains[-1] if pains else None,
+            "effort_peak": max(efforts) if efforts else None,
+            "ratings": self.ratings,
+            "vitals": self.vitals_stats.summary(),
+        }
 
     # ---- data --------------------------------------------------------------
 
@@ -288,6 +489,12 @@ class ActiveSession:
             "walking_s": round(sum(s["step_time_s"] for s in accepted), 1),
             "distance_m": round(sum(s["step_length_m"] for s in self.steps if s["step_length_m"]), 1),
             "recent_steps": self.steps[-12:],
+            # Whether the console was driving the belt when the session began. A
+            # session started without it says so calmly; one that loses it mid-run
+            # must say so loudly, and this is how the screen tells them apart.
+            "belt_controlled": bool(self.treadmill and self.treadmill.get("has_control")),
+            # The Operation page: countdown, energy, belt distance, ratings.
+            "operation": self._operation(),
             # The last ~30 s of per-foot curve, already settled. The live chart
             # draws these; the report reads the same rows back from feet.csv, so
             # the two cannot disagree.
@@ -316,6 +523,7 @@ class ActiveSession:
         self.weight_bearing.finish((self.last_us - self.start_us) / US_PER_S)
         summary = summarize(self.steps, self.conditions)
         summary["weight_bearing"] = self.weight_bearing.summary()
+        summary["operation"] = self._operation_summary()
         (self.directory / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         return self._write_meta(status, closing_notes)
 
@@ -324,6 +532,12 @@ class ActiveSession:
             digest = self._raw.close()
             self._raw_files[-1].update(records=self._raw.records, sha256=digest)
             self._raw = None
+
+    def set_deck(self, length_m: float, width_m: float) -> None:
+        """Use the machine's load-cell spacing. Called before any sample arrives."""
+        self.deck = {"length_m": length_m, "width_m": width_m}
+        self.feet = StreamingDecomposer(deck_length_m=length_m, deck_width_m=width_m)
+        self._write_meta("recording")
 
     def _write_meta(self, status: str, closing_notes: str = "") -> dict[str, Any]:
         meta = {
@@ -341,6 +555,7 @@ class ActiveSession:
             "device": self.device,
             "treadmill": self.treadmill,
             "height_mm": self.height_mm,
+            "deck": self.deck,
             "nominal_rate_hz": self.nominal_rate_hz,
             "protocol": str(self.protocol),
             "gait_engine": asdict(self.engine.config),
@@ -441,6 +656,24 @@ class SessionManager:
         )
         return {"meta": meta, "summary": summary}
 
+    def cancel(self) -> dict[str, Any]:
+        """Closes the running session as cancelled: kept on disk, out of the record.
+
+        The folder stays, marked "cancelled", so a walk that went wrong still
+        leaves a trace for a technician. The index keeps it too, but every list
+        and comparison leaves cancelled sessions out.
+        """
+        session = self.active
+        if session is None:
+            raise RuntimeError("No session is running.")
+        self.active = None
+        meta = session.finish("cancelled", "Cancelled before the end; not part of the record.")
+        summary = json.loads((session.directory / "summary.json").read_text(encoding="utf-8"))
+        self.index.upsert(index_row(meta, summary, session.directory.name))
+        log_event(log, logging.INFO, "session.cancelled", f"Session cancelled: {session.id}",
+                  session=session.id)
+        return {"meta": meta}
+
     def shutdown(self) -> None:
         """The server is stopping mid-session: save what there is, clearly marked."""
         if self.active is not None:
@@ -459,7 +692,51 @@ class SessionManager:
         steps = _read_steps(directory / "steps.csv")
         trace = _read_trace(directory / "trace.csv", max_trace_points)
         feet = _read_feet(directory / "feet.csv")
-        return {"meta": meta, "summary": summary, "steps": steps, "trace": trace, "feet": feet}
+        cop_tests = load_parts(directory)
+        return {"meta": meta, "summary": summary, "steps": steps, "trace": trace, "feet": feet,
+                "cop_tests": cop_tests, "pace_test": load_pace(directory)}
+
+    def cop_history(self, patient_id: str, exclude: str | None = None, limit: int = 100
+                    ) -> list[dict[str, Any]]:
+        """Every saved COP test part of one patient, oldest first, for comparing like with like."""
+        if not patient_id:
+            return []
+        parts: list[dict[str, Any]] = []
+        for row in self.index.search(patient_id, None, None, limit, 0):
+            sid = str(row.get("id", ""))
+            directory = self._folder(sid)
+            if directory is None or sid == exclude:
+                continue
+            try:
+                meta = json.loads((directory / "session.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if (meta.get("details") or {}).get("patient_id") != patient_id:
+                continue
+            for p in load_parts(directory):
+                if p.get("status") == "complete":
+                    parts.append(p | {"session_id": sid})
+        parts.sort(key=lambda p: p.get("started_at") or "")
+        return parts
+
+    def pace_history(self, patient_id: str, exclude: str | None = None, limit: int = 100
+                     ) -> list[dict[str, Any]]:
+        """Every finished comfortable speed test of one patient, oldest first."""
+        if not patient_id:
+            return []
+        out: list[dict[str, Any]] = []
+        for row in self.index.search(patient_id, None, None, limit, 0, kind="pace-test"):
+            sid = str(row.get("id", ""))
+            directory = self._folder(sid)
+            if directory is None or sid == exclude or row.get("patient_id") != patient_id:
+                continue
+            saved = load_pace(directory)
+            if saved and saved.get("status") == "complete":
+                out.append({"session_id": sid, "started_at": saved.get("started_at"),
+                            "kph": (saved.get("result") or {}).get("kph"),
+                            "offload_percent": (saved.get("result") or {}).get("offload_percent")})
+        out.sort(key=lambda p: p.get("started_at") or "")
+        return out
 
     def records_for_patient(self, patient_id: str, limit: int = 200
                             ) -> list[tuple[dict[str, Any], dict[str, Any] | None, list[dict[str, Any]]]]:
@@ -492,7 +769,10 @@ class SessionManager:
 
     def file_path(self, session_id: str, name: str) -> Path | None:
         directory = self._folder(session_id)
-        if directory is None or name not in ("steps.csv", "trace.csv", "session.json", "summary.json"):
+        allowed = name in ("steps.csv", "trace.csv", "session.json", "summary.json",
+                           "vitals.csv") or bool(
+            COP_FILE.fullmatch(name))
+        if directory is None or not allowed:
             return None
         path = directory / name
         return path if path.exists() else None
@@ -527,6 +807,10 @@ class SessionManager:
                 f"Recovered interrupted session {meta.get('id')}",
                 session=meta.get("id"),
             )
+
+
+#: A saved COP test part: its 100 Hz forces or its result.
+COP_FILE = re.compile(r"cop-test-\d{2,3}\.(csv|json)")
 
 
 def _read_steps(path: Path) -> list[dict[str, Any]]:

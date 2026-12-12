@@ -111,12 +111,6 @@ class OffloadMapping:
         nearest = min(self.points, key=lambda p: abs(p.offload_percent - offload_percent))
         return nearest.power_percent
 
-    def offload_for(self, gauge_psi: float) -> float:
-        """The inverse, for showing what a pressure is worth. Display only."""
-        if abs(self.slope) < MIN_SLOPE_PSI_PER_PERCENT:
-            return 0.0
-        return (gauge_psi - self.intercept) / self.slope
-
     def as_dict(self) -> dict[str, Any]:
         return {
             "slope": self.slope,

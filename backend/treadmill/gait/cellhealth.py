@@ -22,9 +22,10 @@ So: when the deck is being walked on, compare each cell's travel to the others.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Sequence
+from typing import Any
 
 CELL_NAMES = ("Top left", "Top right", "Bottom right", "Bottom left")
 

@@ -20,8 +20,8 @@ from treadmill.gait.decompose import (
     StreamingDecomposer,
     decompose,
     decompose_trace,
-    sample_rate,
     moving_average,
+    sample_rate,
 )
 
 RATE = 100.0

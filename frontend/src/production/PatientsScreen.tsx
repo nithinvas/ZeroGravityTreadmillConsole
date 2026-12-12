@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { getJson } from "../api";
 import type { Patient } from "./HomeScreen";
 import { initials } from "./parts";
+import { FitList } from "./fit";
 
 /**
  * Every patient this machine knows, with a search box that is always there.
@@ -39,9 +40,11 @@ function lastSeen(iso: string | null): string {
     { day: "numeric", month: "short", year: "numeric" })}`;
 }
 
-export function PatientsScreen({ onOpen, onBack }: {
+export function PatientsScreen({ onOpen, onBack, onQuickSessions }: {
   onOpen: (p: Patient) => void;
   onBack: () => void;
+  /** Sessions run with the quick START: a name and no record, so no patient row. */
+  onQuickSessions?: () => void;
 }) {
   const [rows, setRows] = useState<PatientRow[] | null>(null);
   const [query, setQuery] = useState("");
@@ -65,6 +68,9 @@ export function PatientsScreen({ onOpen, onBack }: {
       <div className="prod-list-head">
         <button className="prod-btn" onClick={onBack}>← Back</button>
         <div className="prod-eyebrow" style={{ margin: 0 }}>Patients</div>
+        {onQuickSessions && (
+          <button className="prod-btn ghost" onClick={onQuickSessions}>Quick sessions</button>
+        )}
         <input className="prod-input" style={{ marginLeft: "auto", maxWidth: 420 }}
           placeholder="Search by name or patient ID"
           aria-label="Search by name or patient ID"
@@ -73,38 +79,38 @@ export function PatientsScreen({ onOpen, onBack }: {
 
       {error && <div className="prod-error" role="alert">{error}</div>}
 
-      <div className="prod-list-body">
-        {rows === null && <p className="muted">Loading…</p>}
-        {rows?.length === 0 && (
-          <div className="prod-empty">
-            {query.trim()
-              ? <>Nobody matches “{query.trim()}”.</>
-              : <>No patients yet. They are registered when a session is started.</>}
-          </div>
-        )}
-        {(rows ?? []).map((p) => (
-          <button key={p.id} className="prod-patient" onClick={() => onOpen(p)}>
-            <div className="prod-avatar" style={{ margin: 0 }}>{initials(p.name)}</div>
-            <div className="who">
-              <div className="name">{p.name}<span className="pid">{p.id}</span></div>
-              <div className="meta">
-                {[
-                  p.age ? `Age ${p.age}` : null,
-                  p.height_cm ? `${p.height_cm} cm` : null,
-                  p.weight_kg ? `${p.weight_kg} kg` : null,
-                  p.diagnosis || null,
-                ].filter(Boolean).join(" · ") || "No details recorded"}
+      {rows === null ? <p className="muted">Loading…</p> : (
+        <FitList items={rows} keyOf={(p) => p.id} resetKey={query} label="Patient pages"
+          empty={(
+            <div className="prod-empty">
+              {query.trim()
+                ? <>Nobody matches “{query.trim()}”.</>
+                : <>No patients yet. They are registered when a session is started.</>}
+            </div>
+          )}
+          render={(p) => (
+            <button className="prod-patient" onClick={() => onOpen(p)}>
+              <div className="prod-avatar" style={{ margin: 0 }}>{initials(p.name)}</div>
+              <div className="who">
+                <div className="name">{p.name}<span className="pid">{p.id}</span></div>
+                <div className="meta">
+                  {[
+                    p.age ? `Age ${p.age}` : null,
+                    p.height_cm ? `${p.height_cm} cm` : null,
+                    p.weight_kg ? `${p.weight_kg} kg` : null,
+                    p.diagnosis || null,
+                  ].filter(Boolean).join(" · ") || "No details recorded"}
+                </div>
               </div>
-            </div>
-            <div className="prod-patient-activity">
-              <strong>{p.session_count || "—"}</strong>
-              <small>{p.session_count === 1 ? "session" : "sessions"}</small>
-              <small className="muted">{lastSeen(p.last_session_at)}</small>
-            </div>
-            <div className="go">›</div>
-          </button>
-        ))}
-      </div>
+              <div className="prod-patient-activity">
+                <strong>{p.session_count || "—"}</strong>
+                <small>{p.session_count === 1 ? "session" : "sessions"}</small>
+                <small className="muted">{lastSeen(p.last_session_at)}</small>
+              </div>
+              <div className="go">›</div>
+            </button>
+          )} />
+      )}
     </div>
   );
 }

@@ -36,7 +36,7 @@ beforeEach(() => {
   vi.useRealTimers();
 });
 
-describe("the archive", () => {
+describe("the quick-session list", () => {
   it("lists what the machine has run, newest first", async () => {
     mockSessions();
     render(<ArchiveScreen onOpen={vi.fn()} onBack={vi.fn()} />);
@@ -55,6 +55,14 @@ describe("the archive", () => {
     const tags = screen.getAllByText("Quick session");
     expect(tags).toHaveLength(1);
     expect(tags[0].closest("button")?.textContent).toContain("Walk-in assessment");
+  });
+
+  it("asks only for sessions with no patient record behind them", async () => {
+    const fetchMock = mockSessions();
+    render(<ArchiveScreen onOpen={vi.fn()} onBack={vi.fn()} />);
+    await screen.findByText("Walk-in assessment");
+    expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toContain("quick=true");
+    expect(screen.getByText("Quick sessions")).toBeTruthy();
   });
 
   it("opens the session that was tapped", async () => {

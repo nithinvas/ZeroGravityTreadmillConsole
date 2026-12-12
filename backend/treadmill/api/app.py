@@ -19,17 +19,21 @@ from pydantic import BaseModel, Field
 
 from treadmill import __version__
 from treadmill.advisor import analyse
+from treadmill.band.controller import BandError
+from treadmill.band.link import SimulatedBand
 from treadmill.belt.controller import TreadmillError
 from treadmill.belt.ftms import SESSION_START_SPEED_KPH
-from treadmill.calibration import solver
-from treadmill.calibration.profile import CalibrationProfile, Method
+from treadmill.belt.link import SimulatedTreadmill
 from treadmill.bws.controller import BwsError, BwsState
 from treadmill.bws.link import BwsUnavailable
+from treadmill.calibration import solver
+from treadmill.calibration.profile import CalibrationProfile, Method
 from treadmill.height.controller import HeightError
 from treadmill.logs import COMPONENTS, LIVE_BUFFER, get_logger, log_event, set_component_level
-from treadmill.people.store import ROLES, PeopleError
+from treadmill.people.settings_pin import WrongPin
+from treadmill.people.store import PeopleError
 from treadmill.service import Console
-from treadmill.sessions.manager import ACTIVITIES, SessionDetails
+from treadmill.sessions.manager import SessionDetails
 
 log = get_logger("api")
 
@@ -68,6 +72,22 @@ class SimulatorLoad(BaseModel):
     y: float = Field(default=0.5, ge=0, le=1)
 
 
+class SimulatorGait(BaseModel):
+    """The simulator's two-footed walker. Any field left out stays as it is."""
+    body_weight_kg: float | None = Field(default=None, ge=10, le=250)
+    cadence_spm: float | None = Field(default=None, ge=30, le=200)
+    belt_kph: float | None = Field(default=None, ge=0, le=20)
+    left_load: float | None = Field(default=None, ge=0.2, le=2)
+    right_load: float | None = Field(default=None, ge=0.2, le=2)
+    left_roll_m: float | None = Field(default=None, ge=0, le=0.4)
+    right_roll_m: float | None = Field(default=None, ge=0, le=0.4)
+    step_width_m: float | None = Field(default=None, ge=0.02, le=0.4)
+    wander_m: float | None = Field(default=None, ge=0, le=0.08)
+    double_support: float | None = Field(default=None, ge=-0.4, le=0.5)
+    #: The speed the walker would choose, km/h; 0 keeps pace with any belt.
+    preferred_kph: float | None = Field(default=None, ge=0, le=8)
+
+
 ALLOWED_METHODS = {Method.MANUAL, Method.DEFAULTS, Method.ONE_CAPTURE, Method.FOUR_POSITION,
                    Method.FOUR_POSITION_SHARED}
 
@@ -88,6 +108,29 @@ class SessionStart(BaseModel):
     #: Starting without belt control is allowed, but only when asked for explicitly,
     #: so nobody discovers mid-session that the + and − buttons do nothing.
     without_treadmill: bool = False
+    #: The session plan from the Verify step.
+    planned_duration_s: float | None = Field(default=None, gt=0, le=4 * 3600)
+    start_speed_kph: float | None = Field(default=None, ge=0, le=25)
+    start_incline_percent: float | None = Field(default=None, ge=-30, le=30)
+    baseline_pain: int | None = Field(default=None, ge=0, le=10)
+    #: "therapy", or an assessment: "cop-test" or "pace-test".
+    kind: str = "therapy"
+
+
+class RatingRequest(BaseModel):
+    #: "pain" is the Numeric Pain Rating Scale; "effort" the Borg CR10. Both 0-10.
+    kind: str
+    value: int = Field(ge=0, le=10)
+
+
+class ExtendRequest(BaseModel):
+    minutes: float = Field(gt=0, le=60)
+
+
+class DeckRequest(BaseModel):
+    """Load-cell spacing, centre to centre, in centimetres."""
+    length_cm: float = Field(gt=0)
+    width_cm: float = Field(gt=0)
 
 
 class ConditionChange(BaseModel):
@@ -95,6 +138,33 @@ class ConditionChange(BaseModel):
     activity: str = "walk"
     bws_percent: float | None = Field(default=None, ge=0, le=100)
     note: str = Field(default="", max_length=200)
+
+
+class SimulatorTreadmillPower(BaseModel):
+    powered: bool
+
+
+class SimulatorBand(BaseModel):
+    """The simulated wrist band. Any field left out stays as it is."""
+
+    powered: bool | None = None
+    worn: bool | None = None
+    heart_rate_bpm: int | None = Field(default=None, ge=30, le=220)
+    spo2_percent: int | None = Field(default=None, ge=70, le=100)
+
+
+class BandRegistration(BaseModel):
+    """The band to register to this console; no address unregisters it."""
+
+    address: str | None = Field(default=None, max_length=64)
+    name: str = Field(default="", max_length=80)
+
+
+class TreadmillChoiceRequest(BaseModel):
+    """The treadmill to pin this console to; no address means the first one found."""
+
+    address: str | None = Field(default=None, max_length=64)
+    name: str = Field(default="", max_length=80)
 
 
 class SpeedRequest(BaseModel):
@@ -152,7 +222,6 @@ class PatientIn(BaseModel):
     height_cm: float | None = Field(default=None, gt=0, le=300)
     weight_kg: float | None = Field(default=None, gt=0, le=400)
     diagnosis: str = Field(default="", max_length=200)
-    therapist_id: str = Field(default="", max_length=64)
     notes: str = Field(default="", max_length=2000)
 
 
@@ -162,31 +231,21 @@ class PatientEdit(BaseModel):
     height_cm: float | None = Field(default=None, gt=0, le=300)
     weight_kg: float | None = Field(default=None, gt=0, le=400)
     diagnosis: str | None = Field(default=None, max_length=200)
-    therapist_id: str | None = Field(default=None, max_length=64)
     notes: str | None = Field(default=None, max_length=2000)
-
-
-class StaffIn(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-    pin: str = Field(min_length=4, max_length=8)
-    role: str = "therapist"
-
-
-class PinChange(BaseModel):
-    pin: str = Field(min_length=4, max_length=8)
-
-
-class RoleChange(BaseModel):
-    role: str
-
-
-class SignIn(BaseModel):
-    staff_id: str
-    pin: str = Field(min_length=1, max_length=16)
 
 
 class SessionStop(BaseModel):
     notes: str = Field(default="", max_length=2000)
+
+
+class SettingsPinIn(BaseModel):
+    pin: str = Field(min_length=1, max_length=16)
+
+
+class SettingsPinSet(BaseModel):
+    pin: str = Field(min_length=1, max_length=16)
+    #: Needed to change a PIN; not for the first one.
+    current: str | None = Field(default=None, max_length=16)
 
 
 class ClientLog(BaseModel):
@@ -290,6 +349,22 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
         console.clear_profile()
         return console.calibration_status()
 
+    @app.get("/api/simulator/gait")
+    async def simulator_gait_get() -> dict[str, Any]:
+        gait = getattr(console.source, "gait", None)
+        if gait is None:
+            raise HTTPException(status_code=409, detail="Only available with the simulator source.")
+        return {"mode": console.source.mode, **gait.snapshot()}  # type: ignore[attr-defined]
+
+    @app.post("/api/simulator/gait")
+    async def simulator_gait(body: SimulatorGait) -> dict[str, Any]:
+        """Switches the simulator to the two-footed walker and sets how it walks."""
+        gait = getattr(console.source, "gait", None)
+        if gait is None:
+            raise HTTPException(status_code=409, detail="Only available with the simulator source.")
+        console.source.set_load("gait")  # type: ignore[attr-defined]
+        return {"mode": "gait", **gait.set(**body.model_dump(exclude_none=True))}
+
     @app.post("/api/simulator/load")
     async def simulator_load(body: SimulatorLoad) -> dict[str, Any]:
         set_load = getattr(console.source, "set_load", None)
@@ -301,11 +376,82 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return body.model_dump()
 
+    @app.post("/api/simulator/treadmill")
+    async def simulator_treadmill(body: SimulatorTreadmillPower) -> dict[str, Any]:
+        """Switches the simulated treadmill off (the link drops, the belt runs on) or on."""
+        machine = console.treadmill.link
+        if not isinstance(machine, SimulatedTreadmill):
+            raise HTTPException(status_code=409, detail="Only available with the simulated treadmill.")
+        if body.powered:
+            machine.powered = True
+        else:
+            machine.lose_connection()
+        return {"powered": machine.powered}
+
+    @app.post("/api/simulator/band")
+    async def simulator_band(body: SimulatorBand) -> dict[str, Any]:
+        """Puts the simulated band on or off the wrist, switches it off, or sets its readings."""
+        band = console.band.link
+        if not isinstance(band, SimulatedBand):
+            raise HTTPException(status_code=409, detail="Only available with the simulated band.")
+        if body.powered is True:
+            band.powered = True
+        elif body.powered is False:
+            band.lose_connection()
+        if body.worn is not None:
+            band.worn = body.worn
+        if body.heart_rate_bpm is not None:
+            band.heart_rate_bpm = body.heart_rate_bpm
+        if body.spo2_percent is not None:
+            band.spo2_percent = body.spo2_percent
+        return {"powered": band.powered, "worn": band.worn,
+                "heart_rate_bpm": band.heart_rate_bpm, "spo2_percent": band.spo2_percent}
+
+    # ---- wrist band --------------------------------------------------------
+
+    @app.get("/api/band")
+    async def band() -> dict[str, Any]:
+        return console.band_snapshot() | {"log": console.band.recent_log()}
+
+    @app.post("/api/band/connect")
+    async def band_connect() -> dict[str, Any]:
+        try:
+            await console.band.connect()
+            return console.band_snapshot()
+        except BandError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/api/band/disconnect")
+    async def band_disconnect() -> dict[str, Any]:
+        try:
+            await console.disconnect_band()
+            return console.band_snapshot()
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/api/band/scan")
+    async def band_scan() -> dict[str, Any]:
+        """The bands in range. Takes several seconds: the radio has to listen."""
+        try:
+            return {"found": await console.scan_bands()}
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/api/band/register")
+    async def band_register(body: BandRegistration) -> dict[str, Any]:
+        try:
+            await console.register_band(body.address, body.name)
+            return console.band_snapshot()
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
     # ---- treadmill -------------------------------------------------------
 
     @app.get("/api/treadmill")
     async def treadmill() -> dict[str, Any]:
-        return console.treadmill.snapshot() | {"log": console.treadmill.recent_log()}
+        return console.treadmill_snapshot() | {"log": console.treadmill.recent_log()}
 
     @app.post("/api/treadmill/connect")
     async def treadmill_connect() -> dict[str, Any]:
@@ -316,7 +462,27 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
 
     @app.post("/api/treadmill/disconnect")
     async def treadmill_disconnect() -> dict[str, Any]:
-        return await console.treadmill.disconnect()
+        try:
+            return await console.disconnect_treadmill()
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/api/treadmill/scan")
+    async def treadmill_scan() -> dict[str, Any]:
+        """The treadmills in range. Takes several seconds: the radio has to listen."""
+        try:
+            return {"found": await console.scan_treadmills()}
+        except (RuntimeError, TreadmillError) as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/api/treadmill/choose")
+    async def treadmill_choose(body: TreadmillChoiceRequest) -> dict[str, Any]:
+        try:
+            return await console.choose_treadmill(body.address, body.name)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except (RuntimeError, TreadmillError) as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
 
     @app.post("/api/treadmill/start")
     async def treadmill_start() -> dict[str, Any]:
@@ -328,11 +494,19 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
 
     @app.post("/api/treadmill/speed")
     async def treadmill_speed(body: SpeedRequest) -> dict[str, Any]:
+        cap = console.speed_cap_kph()
         if body.steps is not None:
-            return await _belt(console.treadmill.adjust_speed(body.steps))
+            t = console.treadmill
+            if cap is not None and body.steps > 0:
+                base = t.target_speed_kph or t.reported_speed_kph or 0.0
+                if base + body.steps * t.limits.speed_step_kph > cap + 1e-6:
+                    # This test has a ceiling of its own, below the machine's.
+                    return await _belt(t.set_speed(cap))
+            return await _belt(t.adjust_speed(body.steps))
         if body.kph is None:
             raise HTTPException(status_code=400, detail="Send either a speed or a number of steps.")
-        return await _belt(console.treadmill.set_speed(body.kph))
+        kph = min(body.kph, cap) if cap is not None else body.kph
+        return await _belt(console.treadmill.set_speed(kph))
 
     @app.post("/api/treadmill/incline")
     async def treadmill_incline(body: InclineRequest) -> dict[str, Any]:
@@ -342,7 +516,7 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="Send either an incline or a number of steps.")
         return await _belt(console.treadmill.set_incline(body.percent))
 
-    # ---- patients and staff ------------------------------------------------
+    # ---- patients ------------------------------------------------
 
     def _with_activity(found: list[Any]) -> list[dict[str, Any]]:
         """Patients, each carrying how often they have been here and when last.
@@ -370,7 +544,11 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
         found = console.people.patient(patient_id)
         if found is None:
             raise HTTPException(status_code=404, detail="No such patient.")
-        return analyse(found.as_dict(), console.sessions.records_for_patient(patient_id))
+        # Therapy only: an assessment is a few minutes at one speed, and set
+        # beside the therapy sessions it would read as a sudden drop in distance.
+        therapy = [r for r in console.sessions.records_for_patient(patient_id)
+                   if ((r[0].get("details") or {}).get("kind") or "therapy") == "therapy"]
+        return analyse(found.as_dict(), therapy)
 
     @app.post("/api/patients")
     def add_patient(body: PatientIn) -> dict[str, Any]:
@@ -395,62 +573,33 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
         except PeopleError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
 
-    @app.get("/api/staff")
-    def staff() -> list[dict[str, Any]]:
-        """Names for the lock screen. PINs never leave the store."""
-        return [s.as_dict() for s in console.people.staff()]
+    # ---- the settings PIN: the console's one lock ------------------------
 
-    @app.post("/api/staff")
-    def add_staff(body: StaffIn) -> dict[str, Any]:
-        if body.role not in ROLES:
-            raise HTTPException(status_code=400, detail=f"Role must be one of {', '.join(ROLES)}.")
-        try:
-            return console.people.add_staff(body.name, body.pin, body.role).as_dict()
-        except PeopleError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
+    @app.get("/api/settings-pin")
+    def settings_pin_state() -> dict[str, bool]:
+        return {"set": console.settings_pin.is_set()}
 
-    @app.delete("/api/staff/{staff_id}")
-    def remove_staff(staff_id: str) -> dict[str, str]:
+    @app.post("/api/settings-pin/check")
+    def settings_pin_check(body: SettingsPinIn) -> dict[str, bool]:
         try:
-            console.people.remove_staff(staff_id)
+            console.settings_pin.check(body.pin)
         except PeopleError as error:
-            # 409, not 404: "the last technician" is a refusal, not a missing thing.
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        log_event(log, logging.WARNING, "api.staff_removed", "A staff member was removed",
-                  staff_id=staff_id)
-        return {"removed": staff_id}
-
-    @app.post("/api/staff/{staff_id}/pin")
-    def reset_pin(staff_id: str, body: PinChange) -> dict[str, str]:
-        try:
-            console.people.set_pin(staff_id, body.pin)
-        except PeopleError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
-        log_event(log, logging.INFO, "api.pin_changed", "A PIN was changed", staff_id=staff_id)
-        return {"changed": staff_id}
-
-    @app.post("/api/staff/{staff_id}/role")
-    def set_role(staff_id: str, body: RoleChange) -> dict[str, Any]:
-        try:
-            who = console.people.set_role(staff_id, body.role)
-        except PeopleError as error:
-            # 409 for the same reason as removal: refusing to strand the clinic.
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        log_event(log, logging.WARNING, "api.role_changed", "A staff role was changed",
-                  staff_id=staff_id, role=who.role)
-        return who.as_dict()
-
-    @app.post("/api/sign-in")
-    def sign_in(body: SignIn) -> dict[str, Any]:
-        try:
-            who = console.people.check_pin(body.staff_id, body.pin)
-        except PeopleError as error:
-            # 401, not 400: the UI tells these apart, and a wrong PIN is not a
-            # malformed request.
             raise HTTPException(status_code=401, detail=str(error)) from error
-        log_event(log, logging.INFO, "api.sign_in", f"{who.name} signed in",
-                  staff=who.name, role=who.role)
-        return who.as_dict()
+        log_event(log, logging.INFO, "api.settings_opened", "Settings opened with the PIN")
+        return {"ok": True}
+
+    @app.post("/api/settings-pin")
+    def settings_pin_set(body: SettingsPinSet) -> dict[str, bool]:
+        first = not console.settings_pin.is_set()
+        try:
+            console.settings_pin.set(body.pin, body.current)
+        except WrongPin as error:              # the current PIN was wrong
+            raise HTTPException(status_code=401, detail=str(error)) from error
+        except PeopleError as error:           # the new one is too weak
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        log_event(log, logging.WARNING, "api.settings_pin_set",
+                  "Settings PIN set" if first else "Settings PIN changed")
+        return {"ok": True}
 
     @app.get("/api/stats/today")
     def stats_today() -> dict[str, Any]:
@@ -460,12 +609,11 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
         today = dt.date.today().isoformat()
         rows = console.sessions.index.search("", today, today, 500, 0)
         durations = [r["duration_s"] for r in rows if r.get("duration_s")]
-        patients, staff = console.people.count()
+        patients = console.people.count()
         return {
             "sessions_today": len(rows),
             "avg_duration_s": round(sum(durations) / len(durations), 1) if durations else 0.0,
             "patients": patients,
-            "staff": staff,
             "uptime_s": round(console.health.rate.elapsed_s, 0),
         }
 
@@ -521,6 +669,20 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
             "rows": [[round(t, 2), round(p, 4), w, None if k is None else round(k, 1)]
                      for t, p, w, k in console.bws.trace],
         }
+
+    @app.get("/api/bws/pressure-log")
+    async def bws_pressure_log(after: int = Query(0, ge=0),
+                               limit: int = Query(500, ge=1, le=3000)) -> dict[str, Any]:
+        """Every pressure packet received since `after`, for the live log view."""
+        return console.pressure_log.since(after, limit)
+
+    @app.get("/api/bws/pressure-log/{day}.csv")
+    async def bws_pressure_log_day(day: str) -> FileResponse:
+        """One day of pressure packets as a CSV, for the firmware team."""
+        path = console.pressure_log.path_for(day)
+        if path is None:
+            raise HTTPException(404, f"No pressure log for {day}.")
+        return FileResponse(path, media_type="text/csv", filename=f"pressure-{day}.csv")
 
     # ---- belt height -----------------------------------------------------
 
@@ -581,6 +743,95 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(error)) from error
         return session.live()
 
+    @app.post("/api/sessions/current/rating")
+    async def session_rating(body: RatingRequest) -> dict[str, Any]:
+        """Pain or effort as the patient reports it, stamped with speed and offload."""
+        try:
+            return console.rate(body.kind, body.value)
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @app.post("/api/sessions/current/extend")
+    async def session_extend(body: ExtendRequest) -> dict[str, Any]:
+        """More time on the countdown; calls off a slow-down already under way."""
+        try:
+            console.extend_session(body.minutes)
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return console.sessions.active.live() if console.sessions.active else {}
+
+    @app.get("/api/deck")
+    async def get_deck() -> dict[str, Any]:
+        """The deck's load-cell spacing, used for the centre of pressure."""
+        return console.deck.geometry.to_dict()
+
+    @app.post("/api/deck")
+    async def set_deck(body: DeckRequest) -> dict[str, Any]:
+        try:
+            return console.set_deck(body.length_cm / 100.0, body.width_cm / 100.0)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.get("/api/cop/live")
+    async def cop_live(since: int = 0) -> dict[str, Any]:
+        """Live centre of pressure for the Settings test screen: new trace points and metrics."""
+        snap = console.cop.snapshot(since)
+        rate = console.health.rate.rate_hz
+        snap["rate_hz"] = round(rate, 1) if rate else None
+        snap["nominal_rate_hz"] = console.config.nominal_rate_hz
+        snap["calibrated"] = console.profile is not None
+        return snap
+
+    @app.post("/api/cop/zero")
+    async def cop_zero() -> dict[str, Any]:
+        try:
+            return console.cop.zero()
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/api/cop/zero/clear")
+    async def cop_zero_clear() -> dict[str, Any]:
+        console.cop.clear_zero()
+        return {"zeroed": False}
+
+    @app.post("/api/sessions/current/cop-test/start")
+    async def cop_test_start() -> dict[str, Any]:
+        """Starts the timed COP test; it waits for the speed to settle, then records."""
+        try:
+            return console.start_cop_test()
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/api/sessions/current/cop-test/stop")
+    async def cop_test_stop() -> dict[str, Any]:
+        try:
+            return console.stop_cop_test()
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.get("/api/sessions/current/pace-test")
+    async def pace_test_live() -> dict[str, Any] | None:
+        return console.pace_test_live()
+
+    @app.post("/api/sessions/current/pace-test/apply")
+    async def pace_test_apply(body: SpeedRequest) -> dict[str, Any]:
+        if body.kph is None:
+            raise HTTPException(status_code=400, detail="Send the speed to apply.")
+        try:
+            return await console.apply_pace(body.kph)
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except TreadmillError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.get("/api/sessions/current/cop-test")
+    async def cop_test_live() -> dict[str, Any] | None:
+        return console.cop_test_live()
+
     @app.get("/api/sessions/current")
     async def current_session() -> dict[str, Any] | None:
         return console.sessions.active.live() if console.sessions.active else None
@@ -601,6 +852,13 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
         except RuntimeError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
 
+    @app.post("/api/sessions/current/cancel")
+    async def cancel_session() -> dict[str, Any]:
+        try:
+            return await console.cancel_session()
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
     @app.get("/api/sessions")
     def search_sessions(
         q: str = "",
@@ -608,12 +866,10 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
         date_to: str | None = Query(default=None, alias="to", pattern=r"^\d{4}-\d{2}-\d{2}$"),
         limit: int = Query(50, ge=1, le=500),
         offset: int = Query(0, ge=0),
+        kind: str | None = Query(default=None, pattern=r"^[a-z-]{1,20}$"),
+        quick: bool = False,
     ) -> list[dict[str, Any]]:
-        return console.sessions.index.search(q, date_from, date_to, limit, offset)
-
-    @app.get("/api/sessions/options")
-    def session_options() -> dict[str, Any]:
-        return {"activities": list(ACTIVITIES)}
+        return console.sessions.index.search(q, date_from, date_to, limit, offset, kind=kind, quick=quick)
 
     @app.get("/api/sessions/{session_id}")
     def session_report(session_id: str) -> dict[str, Any]:
@@ -703,10 +959,16 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
 
         @app.get("/{path:path}", include_in_schema=False)
         def ui(path: str) -> FileResponse:
+            # An address under /api or /ws that matched no route is a mistake,
+            # not a page: answering with the app's HTML hides it behind a 200.
+            if path.split("/", 1)[0] in ("api", "ws"):
+                raise HTTPException(status_code=404, detail="No such endpoint.")
             candidate = (ui_dir / path).resolve()
             if path and candidate.is_file() and ui_dir.resolve() in candidate.parents:
                 return FileResponse(candidate)
-            return FileResponse(ui_dir / "index.html")
+            # The page names the build's assets, so it must never be kept: a
+            # browser holding an old copy would run the old app after an update.
+            return FileResponse(ui_dir / "index.html", headers={"Cache-Control": "no-cache"})
 
     return app
 

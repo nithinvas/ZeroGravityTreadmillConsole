@@ -74,8 +74,8 @@ class PacketType(IntEnum):
 
 
 #: `sample_rates[]` in `ext_adc.c`: the index the board expects, and the rate it
-#: gives with the 8 MHz ADC clock this board has. Index 2 is what the bench board
-#: delivers, and what `ext_adc_init` now selects.
+#: gives with the 8 MHz ADC clock this board has. Index 0 is what the console
+#: now asks for (the firmware's "250 samples/s").
 SAMPLE_RATES_HZ = (
     244.140625,    # OSR 16384
     488.28125,     # OSR 8192
@@ -86,10 +86,10 @@ SAMPLE_RATES_HZ = (
     15625.0,       # OSR 256
     31250.0,       # OSR 128
 )
-#: What the board runs at until the host says otherwise. The October firmware
-#: writes `CLOCK_OSR_4096` in `ext_adc_init`, which is index 2 -- the September
-#: drop used OSR 2048 and index 3.
-FIRMWARE_DEFAULT_RATE_INDEX = 2
+#: What the board runs at until the host says otherwise. The 27 November 2026
+#: firmware runs the load cells at "250" -- OSR 16384, index 0. The October
+#: drop wrote `CLOCK_OSR_4096` (index 2), the September one OSR 2048 (index 3).
+FIRMWARE_DEFAULT_RATE_INDEX = 0
 
 _ADC_PACKET = struct.Struct("<BI" + "B4i" * SAMPLES_PER_ADC_PACKET)
 ADC_PACKET_SIZE = _ADC_PACKET.size  # 56

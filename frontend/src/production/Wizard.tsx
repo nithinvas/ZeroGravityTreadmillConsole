@@ -3,9 +3,12 @@ import { postJson } from "../api";
 import { fmtNum } from "../format";
 import type { Snapshot } from "../types";
 import type { Patient } from "./HomeScreen";
-import type { Staff } from "./LockScreen";
 import { MachineOffload, offloadReady } from "./MachineOffload";
+import { DEFAULT_PLAN, type SessionPlan, SessionPlanCard } from "./SessionPlan";
 import { Steps, TAIL_STEPS, TapNumber } from "./parts";
+import { BandCheck } from "./band";
+import { PACE_LIMIT_KPH, TESTS, type SessionKind } from "./assessments";
+import { BeltCheck, beltAllowsStart } from "./treadmill";
 
 const DIAGNOSES = [
   "Post-op Knee Replacement", "Hip Fracture Recovery", "Ankle Ligament Repair",
@@ -82,6 +85,12 @@ export interface WizardResult {
   bodyWeightKg: number | null;
   bwsPercent: number;
   heightMm: number | null;
+  /** Duration, starting speed and incline, and pain before starting. */
+  plan?: SessionPlan;
+  /** Start with no belt control: chosen on the last step, never assumed. */
+  withoutBelt?: boolean;
+  /** Therapy, or the assessment being run. */
+  kind?: SessionKind;
 }
 
 /** The balloon sits at the patient's groin — about 0.47 of standing height. */
@@ -89,20 +98,19 @@ export function groinHeightMm(heightCm: number): number {
   return Math.round((heightCm * 10 * 0.47) / 10) * 10;
 }
 
-export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onStart }: {
+export function Wizard({ snapshot, patient, quick = false, kind = "therapy", onCancel, onStart }: {
   snapshot: Snapshot;
-  /** Null in a quick session: nobody signed in, so nobody is attributed. */
-  staff: Staff | null;
   patient: Patient | null;
   /**
    * A quick session: a name and nothing else. No record is created, so there is
-   * no history to compare against later and no therapist on the session. Every
-   * measurement, check and report is identical to the full flow -- the deck does
-   * not care whether anyone signed in.
+   * no history to compare against later and Every
+   * measurement, check and report is identical to the full flow .
    */
   quick?: boolean;
+  /** An assessment runs the same checks, then a test plan instead of a session plan. */
+  kind?: SessionKind;
   onCancel: () => void;
-  onStart: (result: WizardResult) => void;
+  onStart: (result: WizardResult) => void | Promise<void>;
 }) {
   // An older console answering a newer screen would otherwise take the whole
   // app down; assume nothing is fitted, which is the safe reading.
@@ -114,6 +122,7 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
   const go = (delta: number) => setStep(steps[Math.min(steps.length - 1, Math.max(0, at + delta))].id);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [withoutBelt, setWithoutBelt] = useState(false);
 
   const [form, setForm] = useState({
     name: patient?.name ?? "",
@@ -125,6 +134,9 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
   const [saved, setSaved] = useState<Patient | null>(patient);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [bws, setBws] = useState(0);
+  const test = TESTS.find((t) => t.kind === kind) ?? null;
+  const [plan, setPlan] = useState<SessionPlan>(
+    test ? { ...DEFAULT_PLAN, durationMin: null } : DEFAULT_PLAN);
   const [wbLimit, setWbLimit] = useState("");
   /** When this wizard's own calibration was started; only its line is used. */
   const [calStartedAt, setCalStartedAt] = useState<number | null>(null);
@@ -149,7 +161,6 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
         height_cm: form.height_cm ? Number(form.height_cm) : null,
         weight_kg: form.weight_kg ? Number(form.weight_kg) : null,
         diagnosis: form.diagnosis,
-        therapist_id: staff?.id ?? "",
       };
       const result = saved
         ? await postJson<Patient>(`/api/patients/${saved.id}`, body, "PATCH")
@@ -211,12 +222,11 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
                 compared against and will not appear under a patient.
               </li>
               <li>
-                Has no therapist on it: nobody signed in. It is listed in the
-                Archive as a quick session.
+                Is listed under Patients → Quick sessions.
               </li>
             </ul>
             <p className="muted" style={{ fontSize: 12.5, marginBottom: 0 }}>
-              Need the history? Cancel, sign in, and start from New Session.
+              Need the history? Cancel and start from New Session.
             </p>
           </div>
         </div>
@@ -275,12 +285,6 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
                     {d}
                   </button>
                 ))}
-              </div>
-            </div>
-            <div>
-              <div className="prod-eyebrow">Therapist</div>
-              <div className="prod-chips">
-                <span className="prod-chip on">{staff ? staff.name : "Not signed in"}</span>
               </div>
             </div>
           </div>
@@ -451,6 +455,17 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
 
   if (step === "offload") {
     const bodyWeight = Number(form.weight_kg) || 0;
+    const skipOffload = async () => {
+      setBws(0);
+      try {
+        const st = snapshot.bws?.state;
+        if (st === "calibrating" || st === "taring") await postJson("/api/bws/calibrate/abort", {});
+        await postJson("/api/bws/vent", {});
+      } catch {
+        // Vent never refuses; whatever else failed, the pump is being switched off.
+      }
+      go(1);
+    };
     const ready = caps.body_weight_support
       ? offloadReady(snapshot.bws, bws, calStartedAt)
       : { ok: true, why: "" };
@@ -501,7 +516,7 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
             </p>
           )}
 
-          <div style={{ marginTop: 26, borderTop: "1px solid var(--line)", paddingTop: 20 }}>
+          <div style={{ marginTop: 16, borderTop: "1px solid var(--line)", paddingTop: 12 }}>
             <div className="prod-eyebrow">Weight-bearing limit</div>
             <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>
               If the surgeon set a limit for the operated leg, enter it in kilograms. The console
@@ -528,6 +543,14 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
           <button className="prod-btn" onClick={() => go(-1)}>← Back</button>
           <div className="grow" />
           {!ready.ok && <span className="muted" style={{ marginRight: 12 }}>{ready.why}</span>}
+          {/* The session must never be held hostage by the pump: a failed
+              calibration, a stuck sensor or a board that keeps dropping out
+              all end here, at full weight, pump off. */}
+          {caps.body_weight_support && (!ready.ok || bws > 0) && (
+            <button className="prod-btn" style={{ marginRight: 10 }} onClick={() => void skipOffload()}>
+              Skip offloading
+            </button>
+          )}
           <button className="prod-btn primary big" disabled={!ready.ok} onClick={() => go(1)}>
             Continue to verify →
           </button>
@@ -547,7 +570,8 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
   ];
   return (
     <>
-      {head("Verify and Start", "Last look before the belt moves")}
+      {head(test ? `Verify and start the ${test.name}` : "Verify and Start",
+            test ? test.how : "Last look before the belt moves")}
       <div className="prod-wizard-body prod-two">
         <div className="prod-card">
           <div className="prod-eyebrow">Patient</div>
@@ -561,7 +585,6 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
             <div><dt>Height</dt><dd>{form.height_cm ? `${form.height_cm} cm` : "—"}</dd></div>
             <div><dt>Weight</dt><dd>{form.weight_kg ? `${form.weight_kg} kg` : "—"}</dd></div>
             <div><dt>Diagnosis</dt><dd>{form.diagnosis || "—"}</dd></div>
-            <div><dt>Therapist</dt><dd>{staff ? staff.name : "Not signed in"}</dd></div>
           </dl>
         </div>
         <div className="prod-card">
@@ -595,6 +618,8 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
               everything it normally would; those parts are set by hand.
             </p>
           )}
+          <BeltCheck treadmill={snapshot.treadmill} withoutBelt={withoutBelt} onWithoutBelt={setWithoutBelt} />
+          <BandCheck band={snapshot.band} />
           {!ready && (
             <div className="prod-error" style={{ marginTop: 14 }}>
               No coefficients are selected, so nothing can be weighed or measured. A technician
@@ -603,24 +628,40 @@ export function Wizard({ snapshot, staff, patient, quick = false, onCancel, onSt
           )}
         </div>
       </div>
+      <div className="prod-wizard-body" style={{ paddingTop: 0 }}>
+        <SessionPlanCard plan={plan} onChange={setPlan}
+          minKph={snapshot.treadmill.limits?.min_speed_kph ?? 0.5}
+          maxKph={Math.min(snapshot.treadmill.limits?.max_speed_kph ?? 6,
+                           kind === "pace-test" ? PACE_LIMIT_KPH : Infinity)}
+          stepKph={snapshot.treadmill.limits?.speed_step_kph ?? 0.1} test={test !== null} />
+      </div>
       {error && <div className="prod-error" style={{ margin: "0 24px" }} role="alert">{error}</div>}
       <div className="prod-wizard-foot">
         <button className="prod-btn" onClick={() => go(-1)}>← Back</button>
         <div className="grow" />
         <button className="prod-btn primary big"
-          disabled={(!saved && !quick) || !form.name.trim() || !ready || busy}
+          disabled={(!saved && !quick) || !form.name.trim() || !ready || busy
+            || !beltAllowsStart(snapshot.treadmill, withoutBelt)}
           onClick={() => {
             if (!saved && !quick) return;
-            onStart({
+            const t = snapshot.treadmill;
+            setError(null);
+            setBusy(true);
+            void Promise.resolve(onStart({
               patient: saved,
               patientName: form.name.trim(),
               bodyWeightKg: Number(form.weight_kg) || null,
               bwsPercent: bws,
               heightMm: targetMm,
               weightBearingLimitKg: Number(wbLimit) > 0 ? Number(wbLimit) : null,
-            });
+              plan,
+              withoutBelt: !t.available || (!(t.connected && t.has_control) && withoutBelt),
+              kind,
+            }))
+              .catch((e) => setError((e as Error).message))
+              .finally(() => setBusy(false));
           }}>
-          Start session →
+          {test ? "Start test →" : "Start session →"}
         </button>
       </div>
     </>

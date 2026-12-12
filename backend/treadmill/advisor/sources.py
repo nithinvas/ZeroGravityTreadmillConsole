@@ -87,4 +87,49 @@ SOURCES: dict[str, dict[str, str]] = {
         "used_for": "Higher step-to-step variability is associated with fall risk; no validated "
                     "cut-off exists, so only this patient's own trend is reported.",
     },
+    "butterfly-ms": {
+        "title": "Kalron & Frid (2015), The 'butterfly diagram': a gait marker for neurological "
+                 "and cerebellar impairment in people with multiple sclerosis, J Neurol Sci 358",
+        "url": "https://www.researchgate.net/publication/281394941",
+        "used_for": "Defines the crossing point's lateral symmetry and its lateral and front/back "
+                    "variability; people with MS differ from healthy walkers on all three. Group "
+                    "differences only: no per-patient cut-off.",
+    },
+    "butterfly-amputation": {
+        "title": "Centre of pressure during walking after unilateral transfemoral amputation, "
+                 "Sci Rep (2022) 12:17501",
+        "url": "https://www.nature.com/articles/s41598-022-22254-5",
+        "used_for": "Lateral symmetry and lateral variability larger after amputation at every "
+                    "speed from 2.0 to 5.5 km/h; both are larger at the slowest speeds, so tests "
+                    "are only compared at the same speed.",
+    },
+    "butterfly-kde-stroke": {
+        "title": "Characterizing intersection variability of butterfly diagram in post-stroke "
+                 "gait using kernel density estimation, Gait & Posture 76 (2020) 157-161",
+        "url": "https://oasis.library.unlv.edu/cgi/viewcontent.cgi?article=1083&context=pt_fac_articles",
+        "used_for": "Kernel density of the crossing points shows how spread the hand-overs are; "
+                    "its patterns tracked walking speed and leg function after stroke.",
+    },
+    "butterfly-kde-fallers": {
+        "title": "Utilizing kernel density estimation and butterfly diagram to characterize gait "
+                 "variability in fallers (2025), PMC12209336",
+        "url": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC12209336/",
+        "used_for": "Protocol (self-selected speed, 60 s, first and last 3 steps dropped, about 50 "
+                    "crossings, 10 Hz low-pass), the COP symmetry index (L-R)/(L+R), and "
+                    "crossings outside the space between the feet seen in fallers.",
+    },
+    "strides-needed": {
+        "title": "Less is more: number of strides required to assess gait variability, Front. "
+                 "Aging Neurosci. (2019), PMC6348278",
+        "url": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC6348278/",
+        "used_for": "Variability needs more strides than averages; about 50 gait cycles is the "
+                    "common recommendation, so fewer than 20 are not reported.",
+    },
+    "walk-run-gravity": {
+        "title": "Kram, Domingo & Ferris (1997), Effect of reduced gravity on the preferred "
+                 "walk-run transition speed, J Exp Biol 200:821",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/9076966/",
+        "used_for": "With less effective gravity people start to jog at a lower speed, so jogging "
+                    "is recognised from the deck (no foot down), never from the belt speed.",
+    },
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Snapshot } from "../types";
+import { TreadmillChip } from "./treadmill";
 
 /** Shared furniture for the production console. */
 
@@ -71,6 +72,7 @@ export function TopBar({ snapshot, right }: { snapshot: Snapshot | null; right?:
             </span>
           </div>
         )}
+        {snapshot && <TreadmillChip treadmill={snapshot.treadmill} />}
         {right}
         <div className="prod-clock">
           <div className="time">{now.toLocaleTimeString(undefined, { hour12: false })}</div>

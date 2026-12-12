@@ -19,6 +19,7 @@ import time
 
 from treadmill.bws.chamber import ChamberModel
 from treadmill.device.base import LinkState, StateChange, StateSink, Transfer, TransferSink
+from treadmill.device.gait_model import GaitModel
 from treadmill.logs import get_logger, log_event
 from treadmill.protocol import frames
 from treadmill.protocol.constants import DEFAULT_NOMINAL_RATE_HZ, SAMPLES_PER_PACKET, Protocol
@@ -26,6 +27,10 @@ from treadmill.protocol.decoder import Quad, encode_packet
 from treadmill.protocol.link import ACK_WINDOW_SIZE, LinkSession
 
 log = get_logger("usb")
+
+#: Corner spacing the "gait" walker is drawn for, m (the rig's deck).
+GAIT_DECK_LENGTH_M = 0.77
+GAIT_DECK_WIDTH_M = 0.48
 
 #: `BMP280_READ_INTERVAL_MS` -- the board sends a reading this often, whether
 #: or not the sensor has taken a new one.
@@ -58,8 +63,11 @@ class SimulatedBoard:
         self._stride_hz = cadence_spm / 120.0
         self._noise = noise_counts
         self._rng = random.Random(seed)
-        #: "walking", "static" (a weight at x, y) or "empty". Changed live from the API.
+        #: "walking", "gait", "static" (a weight at x, y) or "empty". Changed live
+        #: from the API. "walking" is a simple sway, kept for the step tests;
+        #: "gait" is a real two-footed walker that draws a butterfly.
         self.mode = "walking"
+        self.gait = GaitModel(seed=seed)
         #: 0..1 of the walker's weight currently carried by the balloon. Set by
         #: `SimulatedLinkBoard` from its chamber, so inflating really does
         #: unload the deck and a calibration sweep finds real points.
@@ -69,7 +77,7 @@ class SimulatedBoard:
         self.static_y = 0.5  # 0 = top edge, 1 = bottom edge
 
     def set_load(self, mode: str, kg: float = 0.0, x: float = 0.5, y: float = 0.5) -> None:
-        if mode not in ("walking", "static", "empty"):
+        if mode not in ("walking", "gait", "static", "empty"):
             raise ValueError(f"unknown simulator mode {mode!r}")
         self.mode = mode
         self.static_kg = max(0.0, kg)
@@ -79,6 +87,16 @@ class SimulatedBoard:
     def sample(self, index: int) -> Quad:
         """The four channels at sample `index`: the current load plus noise."""
         carried = 1.0 - min(1.0, max(0.0, self.offload_fraction))
+        if self.mode == "gait":
+            kg, x, y = self.gait.at(index / self._rate)
+            kg *= carried
+            px = kg * x / (GAIT_DECK_WIDTH_M / 2)
+            py = kg * y / (GAIT_DECK_LENGTH_M / 2)
+            corners = ((kg + py - px) / 4, (kg + py + px) / 4, (kg + px - py) / 4, (kg - px - py) / 4)
+            return tuple(  # type: ignore[return-value]
+                int(zero + c * v + self._rng.gauss(0.0, self._noise))
+                for zero, c, v in zip(ZERO_OFFSETS, CELL_COUNTS_PER_KG, corners, strict=True)
+            )
         if self.mode != "walking":
             kg = (self.static_kg if self.mode == "static" else 0.0) * carried
             x, y = self.static_x, self.static_y
@@ -179,6 +197,10 @@ class SimulatedLinkBoard:
 
     def set_load(self, mode: str, kg: float = 0.0, x: float = 0.5, y: float = 0.5) -> None:
         self._board.set_load(mode, kg, x, y)
+
+    @property
+    def gait(self) -> GaitModel:
+        return self._board.gait
 
     @property
     def rate_hz(self) -> float:

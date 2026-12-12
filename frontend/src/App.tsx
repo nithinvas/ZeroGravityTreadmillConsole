@@ -1,6 +1,8 @@
 import { useCallback, useState } from "react";
 import { CalibrationPage } from "./components/CalibrationPage";
 import { ChannelGrid } from "./components/ChannelGrid";
+import { CopLivePanel } from "./components/CopLivePanel";
+import { DeckPanel } from "./components/DeckPanel";
 import { HeightPanel } from "./components/HeightPanel";
 import { OffloadPanel } from "./components/OffloadPanel";
 import { RecordingPanel } from "./components/RecordingPanel";
@@ -14,7 +16,7 @@ import { WeightPage } from "./components/WeightPage";
 import type { Channel, Snapshot } from "./types";
 import { useSocket } from "./useSocket";
 
-type Tab = "session" | "sessions" | "live" | "weight" | "height" | "offload" | "calibration";
+type Tab = "session" | "sessions" | "live" | "weight" | "height" | "offload" | "cop" | "calibration";
 const TABS: [Tab, string][] = [
   ["session", "Session"],
   ["sessions", "Sessions"],
@@ -22,6 +24,7 @@ const TABS: [Tab, string][] = [
   ["weight", "Weight"],
   ["height", "Belt height"],
   ["offload", "Offload"],
+  ["cop", "COP"],
   ["calibration", "Calibration"],
 ];
 
@@ -134,6 +137,7 @@ export default function App() {
               {tab === "weight" && <WeightPage snapshot={snapshot} onCalibrate={() => setTab("calibration")} />}
               {tab === "height" && <HeightPanel height={snapshot.height} />}
               {tab === "offload" && <OffloadPanel bws={snapshot.bws} />}
+              {tab === "cop" && <><CopLivePanel /><DeckPanel /></>}
               {tab === "calibration" && <CalibrationPage snapshot={snapshot} />}
             </div>
             <div className="col-side" hidden={tab === "sessions"}>

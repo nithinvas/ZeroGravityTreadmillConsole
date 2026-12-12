@@ -1,9 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CAPABILITIES, HEIGHT_NOT_HOMED, NO_EXTRAS, NO_TREADMILL } from "../testFixtures";
+import { CAPABILITIES, HEIGHT_NOT_HOMED, NO_EXTRAS, NO_TREADMILL, drivingAt } from "../testFixtures";
 import type { Snapshot } from "../types";
 import type { Patient } from "./HomeScreen";
-import type { Staff } from "./LockScreen";
 import { Wizard } from "./Wizard";
 
 /**
@@ -35,7 +34,6 @@ const patient: Patient = {
   diagnosis: "Post-op Knee Replacement",
 } as unknown as Patient;
 
-const staff: Staff = { id: "S-1", name: "Dr Mehta", role: "therapist" } as unknown as Staff;
 
 const CRITICAL = [
   "Pressure Chamber Zipper Sealed",
@@ -46,7 +44,7 @@ const CRITICAL = [
 
 function open(snap: Snapshot, onStart = vi.fn()) {
   render(
-    <Wizard snapshot={snap} staff={staff} patient={patient} onCancel={vi.fn()} onStart={onStart} />,
+    <Wizard snapshot={snap} patient={patient} onCancel={vi.fn()} onStart={onStart} />,
   );
   return onStart;
 }
@@ -132,9 +130,48 @@ describe("the wizard on a machine with no balloon hardware", () => {
     // Both the balloon height and the offload: neither is driven here.
     expect(screen.getAllByText(/set by hand/).length).toBeGreaterThanOrEqual(2);
 
+    // The treadmill is not connected: starting without the belt is a choice.
     const start = screen.getByRole("button", { name: /start session/i });
+    expect(start).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /start without belt control/i }));
     expect(start).not.toBeDisabled();
     fireEvent.click(start);
+    expect(onStart).toHaveBeenCalledTimes(1);
+    expect(onStart.mock.calls[0][0].withoutBelt).toBe(true);
+  });
+
+  it("with the treadmill connected, asks nothing and starts with the belt", async () => {
+    const onStart = open(snapshot({ capabilities: NO_EXTRAS, treadmill: { ...drivingAt(1), running: false } }));
+    await toSafety();
+    tickCriticalChecks();
+    fireEvent.click(screen.getByRole("button", { name: /to weight/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /to offloading/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /to verify/i }));
+    await screen.findByText(/Last look before the belt moves/);
+
+    expect(screen.queryByRole("checkbox", { name: /start without belt control/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /start session/i }));
+    expect(onStart).toHaveBeenCalledTimes(1);
+    expect(onStart.mock.calls[0][0].withoutBelt).toBe(false);
+  });
+
+  it("warns that the band is not on the patient, but still lets the session start", async () => {
+    const band = {
+      available: true, registered: true, connected: true, worn: false, measuring: false, no_data: false,
+      heart_rate_bpm: null, heart_rate_age_s: null, spo2_percent: null, spo2_age_s: null,
+      skin_temp_c: 26.5, skin_temp_age_s: 1, state: "ready", auto_connect: true, link_lost: false,
+    };
+    const onStart = open(snapshot({ capabilities: NO_EXTRAS, treadmill: { ...drivingAt(1), running: false },
+                                    band } as unknown as Partial<Snapshot>));
+    await toSafety();
+    tickCriticalChecks();
+    fireEvent.click(screen.getByRole("button", { name: /to weight/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /to offloading/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /to verify/i }));
+    await screen.findByText(/Last look before the belt moves/);
+
+    expect(screen.getByText("Wrist band not on the patient")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /start session/i }));
     expect(onStart).toHaveBeenCalledTimes(1);
   });
 
@@ -157,7 +194,7 @@ describe("the wizard on a machine with no balloon hardware", () => {
 describe("a quick session", () => {
   function openQuick(onStart = vi.fn()) {
     render(
-      <Wizard snapshot={snapshot({ capabilities: NO_EXTRAS })} staff={null} patient={null} quick
+      <Wizard snapshot={snapshot({ capabilities: NO_EXTRAS })} patient={null} quick
         onCancel={vi.fn()} onStart={onStart} />,
     );
     return onStart;
@@ -176,7 +213,7 @@ describe("a quick session", () => {
   it("says plainly what it will not keep", () => {
     openQuick();
     expect(screen.getByText(/Creates no patient record/i)).toBeTruthy();
-    expect(screen.getByText(/no therapist on it/i)).toBeTruthy();
+    expect(screen.getByText(/Quick sessions/)).toBeTruthy();
   });
 
   it("will not go on without a name", () => {
@@ -209,7 +246,8 @@ describe("a quick session", () => {
     fireEvent.click(await screen.findByRole("button", { name: /as the record weight/i }));
     fireEvent.click(screen.getByRole("button", { name: /to offloading/i }));
     fireEvent.click(await screen.findByRole("button", { name: /to verify/i }));
-    fireEvent.click(await screen.findByRole("button", { name: /start session/i }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /start without belt control/i }));
+    fireEvent.click(screen.getByRole("button", { name: /start session/i }));
 
     expect(onStart).toHaveBeenCalledTimes(1);
     const result = onStart.mock.calls[0][0];

@@ -217,7 +217,6 @@ def _held(gain_scale: float = 1.0, target: float = 30.0, hint_scale: float = 1.0
     import math
 
     from tests.test_bws import Harness
-
     from treadmill.bws.mapping import OffloadPoint, fit_mapping
 
     async def go() -> list[float]:

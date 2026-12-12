@@ -69,7 +69,7 @@ class ChamberParams:
     slack_psi_s: float = 0.0
 
     @classmethod
-    def two_pumps(cls, slack_psi_s: float = 0.0, gain_scale: float = 1.0) -> "ChamberParams":
+    def two_pumps(cls, slack_psi_s: float = 0.0, gain_scale: float = 1.0) -> ChamberParams:
         """The rig as of 14 November 2026: two pumps on one triac command.
 
         Fitted to that day's 10 Hz trace by simulating forward and matching the

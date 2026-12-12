@@ -27,10 +27,21 @@ def test_the_packet_numbers_are_written_out_as_literals() -> None:
     ]
 
 
-def test_the_board_now_boots_at_the_rate_the_bench_board_runs() -> None:
-    # September's drop wrote CLOCK_OSR_2048; October's writes CLOCK_OSR_4096.
-    assert frames.FIRMWARE_DEFAULT_RATE_INDEX == 2
+def test_the_board_now_boots_at_the_firmware_teams_250() -> None:
+    # September's drop wrote CLOCK_OSR_2048, October's CLOCK_OSR_4096; the
+    # 27 November one runs the load cells at "250": OSR 16384, index 0.
+    assert frames.FIRMWARE_DEFAULT_RATE_INDEX == 0
+    assert frames.SAMPLE_RATES_HZ[0] == pytest.approx(244.140625)
+
+
+def test_the_console_asks_the_board_for_976_hz() -> None:
+    # The console sends ADC_SET_SAMPLE_RATE on every connect, so this decides the
+    # rate the ADC runs at, whatever the board booted with. Asking for 244 held
+    # the rig at a quarter rate from 27 November to 10 December 2026.
+    from treadmill.protocol.constants import DEFAULT_NOMINAL_RATE_HZ
+    assert frames.nearest_rate_index(DEFAULT_NOMINAL_RATE_HZ) == 2
     assert frames.SAMPLE_RATES_HZ[2] == pytest.approx(976.5625)
+    assert frames.nearest_rate_index(250.0) == 0
 
 
 # ---- pressure -----------------------------------------------------------

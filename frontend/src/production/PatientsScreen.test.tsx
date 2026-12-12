@@ -11,13 +11,13 @@ import { PatientsScreen } from "./PatientsScreen";
 const people = [
   {
     id: "PT-0001", name: "Asha Rao", age: 54, height_cm: 160, weight_kg: 70,
-    diagnosis: "Post-op Knee Replacement", therapist_id: "S-1", notes: "",
+    diagnosis: "Post-op Knee Replacement", notes: "",
     created_at: "", updated_at: "",
     session_count: 3, last_session_at: new Date().toISOString(),
   },
   {
     id: "PT-0002", name: "Ramesh Kumar", age: 62, height_cm: 168, weight_kg: 74,
-    diagnosis: "Hip Fracture Recovery", therapist_id: "S-1", notes: "",
+    diagnosis: "Hip Fracture Recovery", notes: "",
     created_at: "", updated_at: "",
     session_count: 0, last_session_at: null,
   },

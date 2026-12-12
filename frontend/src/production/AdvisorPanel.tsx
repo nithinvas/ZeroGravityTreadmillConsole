@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { getJson } from "../api";
 import { fmtDuration } from "../format";
 import { Icon } from "./Icon";
+import { FitList } from "./fit";
 
 /**
  * The patient advisor: progress across this patient's sessions, and what the
@@ -111,8 +112,7 @@ function Spark({ series, tone }: { series: AdvisorChange["series"]; tone: string
   );
 }
 
-function SuggestionCard({ s, sources }: { s: AdvisorSuggestion; sources: AdvisorReport["sources"] }) {
-  const [open, setOpen] = useState(false);
+function SuggestionCard({ s, onWhy }: { s: AdvisorSuggestion; onWhy: () => void }) {
   const lvl = LEVEL[s.level];
   return (
     <div className="adv-sugg" style={{ borderLeftColor: lvl.tone }}>
@@ -121,27 +121,32 @@ function SuggestionCard({ s, sources }: { s: AdvisorSuggestion; sources: Advisor
         <strong style={{ fontSize: 15.5 }}>{s.title}</strong>
       </div>
       <p style={{ margin: "6px 0 0", fontSize: 14, lineHeight: 1.5 }}>{s.text}</p>
-      <button className="prod-link" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        {open ? "Hide why" : "Why?"}
-      </button>
-      {open && (
-        <div className="adv-why">
-          <div className="prod-eyebrow">Based on</div>
-          <ul>{s.basis.map((b, i) => <li key={i} className="mono">{b}</li>)}</ul>
-          <div className="prod-eyebrow">Rule</div>
-          <p>{s.rule}</p>
-          {s.sources.length > 0 && (
-            <>
-              <div className="prod-eyebrow">Evidence</div>
-              <ul>
-                {s.sources.map((k) => {
-                  const src = sources.find((x) => x.key === k);
-                  return src ? <li key={k}><strong>{src.title}.</strong> {src.used_for}</li> : null;
-                })}
-              </ul>
-            </>
-          )}
-        </div>
+      <button className="prod-link" onClick={onWhy}>Why?</button>
+    </div>
+  );
+}
+
+/** One suggestion's basis, rule and evidence: shown in place of the list. */
+function WhyView({ s, sources, onBack }: { s: AdvisorSuggestion; sources: AdvisorReport["sources"]; onBack: () => void }) {
+  const lvl = LEVEL[s.level];
+  return (
+    <div className="adv-why" style={{ borderLeftColor: lvl.tone }}>
+      <button className="prod-link" onClick={onBack}>‹ Back to suggestions</button>
+      <strong style={{ display: "block", margin: "6px 0" }}>{s.title}</strong>
+      <div className="prod-eyebrow">Based on</div>
+      <ul>{s.basis.map((b, i) => <li key={i} className="mono">{b}</li>)}</ul>
+      <div className="prod-eyebrow">Rule</div>
+      <p>{s.rule}</p>
+      {s.sources.length > 0 && (
+        <>
+          <div className="prod-eyebrow">Evidence</div>
+          <ul>
+            {s.sources.map((k) => {
+              const src = sources.find((x) => x.key === k);
+              return src ? <li key={k}><strong>{src.title}.</strong> {src.used_for}</li> : null;
+            })}
+          </ul>
+        </>
       )}
     </div>
   );
@@ -192,17 +197,16 @@ function SessionsReply({ r }: { r: AdvisorReport }) {
   return (
     <>
       <p>I looked at {r.sessions.length} session{r.sessions.length === 1 ? "" : "s"}:</p>
-      <ul className="advc-list">
-        {[...r.sessions].reverse().map((s) => (
-          <li key={s.id}>
+      <FitList items={[...r.sessions].reverse()} keyOf={(s) => s.id} gap={4} label="Session pages"
+        render={(s) => (
+          <div className="advc-li">
             <strong>{new Date(s.started_at).toLocaleDateString(undefined, { day: "numeric", month: "short" })}</strong>
             {" "}
             <span style={{ color: !s.usable ? "var(--muted)" : s.suspect_reason ? "var(--warn)" : "var(--ok, #3ecf8e)" }}>
               {!s.usable ? `left out — ${s.excluded_reason}` : s.suspect_reason ? `check — ${s.suspect_reason}` : "used"}
             </span>
-          </li>
-        ))}
-      </ul>
+          </div>
+        )} />
     </>
   );
 }
@@ -211,10 +215,9 @@ function EvidenceReply({ r }: { r: AdvisorReport }) {
   return (
     <>
       <p>Every number comes from this machine&apos;s measurements; the thresholds come from:</p>
-      <ul className="advc-list">
-        {r.sources.map((s) => <li key={s.key}><strong>{s.title}.</strong> {s.used_for}</li>)}
-      </ul>
-      <p className="muted" style={{ fontSize: 12 }}>{r.disclaimer} · {r.engine}</p>
+      <FitList items={r.sources} keyOf={(s) => s.key} gap={6} label="Source pages"
+        render={(s) => <div className="advc-li"><strong>{s.title}.</strong> {s.used_for}</div>} />
+      <p className="muted" style={{ fontSize: 12, margin: "6px 0 0" }}>{r.disclaimer} · {r.engine}</p>
     </>
   );
 }
@@ -229,17 +232,21 @@ function EvidenceReply({ r }: { r: AdvisorReport }) {
 export function AdvisorPanel({ patientId, onClose }: { patientId: string; onClose?: () => void }) {
   const [r, setR] = useState<AdvisorReport | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [asked, setAsked] = useState<Topic[]>([]);
+  // One answer at a time, in the space the panel has: nothing piles up below
+  // the fold. "summary" is what it found and suggests; the chips switch.
+  const [view, setView] = useState<Topic | "summary">("summary");
+  const [why, setWhy] = useState<AdvisorSuggestion | null>(null);
 
   useEffect(() => {
     setR(null);
-    setAsked([]);
+    setView("summary");
+    setWhy(null);
     getJson<AdvisorReport>(`/api/patients/${encodeURIComponent(patientId)}/advisor`)
       .then(setR, (e: Error) => setError(e.message));
   }, [patientId]);
 
-  const ask = (t: Topic) => setAsked((a) => (a.includes(t) ? a : [...a, t]));
   const tone = r ? HEADLINE_TONE[r.headline] ?? "var(--muted)" : "var(--muted)";
+  const asked = TOPICS.find((t) => t.key === view);
 
   return (
     <aside className="advc" aria-label="AI Advisor">
@@ -257,37 +264,40 @@ export function AdvisorPanel({ patientId, onClose }: { patientId: string; onClos
       <div className="advc-body">
         {error && <div className="prod-error" role="alert">{error}</div>}
         {!r && !error && <Bot><p className="muted">Reading every session…</p></Bot>}
-        {r && (
+        {r && view === "summary" && !why && (
           <>
             <Bot><p>{r.summary}</p></Bot>
             {r.suggestions.length > 0 && (
-              <Bot>
-                <p style={{ marginBottom: 8 }}>
+              <div className="advc-fill">
+                <p className="advc-say">
                   {r.suggestions.length === 1 ? "One thing" : `${r.suggestions.length} things`} for you to consider:
                 </p>
-                <div style={{ display: "grid", gap: 8 }}>
-                  {r.suggestions.map((s) => <SuggestionCard key={s.key} s={s} sources={r.sources} />)}
-                </div>
-              </Bot>
-            )}
-            {asked.map((t) => (
-              <div key={t} style={{ display: "contents" }}>
-                <div className="advc-user">{TOPICS.find((x) => x.key === t)!.ask}</div>
-                <Bot>
-                  {t === "progress" && <ProgressReply r={r} />}
-                  {t === "sessions" && <SessionsReply r={r} />}
-                  {t === "evidence" && <EvidenceReply r={r} />}
-                </Bot>
+                <FitList items={r.suggestions} keyOf={(s) => s.key} gap={8} label="Suggestion pages"
+                  render={(s) => <SuggestionCard s={s} onWhy={() => setWhy(s)} />} />
               </div>
-            ))}
+            )}
+          </>
+        )}
+        {r && view === "summary" && why && <WhyView s={why} sources={r.sources} onBack={() => setWhy(null)} />}
+        {r && asked && (
+          <>
+            <div className="advc-user">{asked.ask}</div>
+            <div className="advc-fill advc-answer">
+              {view === "progress" && <ProgressReply r={r} />}
+              {view === "sessions" && <SessionsReply r={r} />}
+              {view === "evidence" && <EvidenceReply r={r} />}
+            </div>
           </>
         )}
       </div>
 
       {r && (
         <footer className="advc-foot">
-          {TOPICS.filter((t) => !asked.includes(t.key)).map((t) => (
-            <button key={t.key} className="advc-chip" onClick={() => ask(t.key)}>{t.ask}</button>
+          {view !== "summary" && (
+            <button className="advc-chip" onClick={() => { setView("summary"); setWhy(null); }}>Summary</button>
+          )}
+          {TOPICS.filter((t) => t.key !== view).map((t) => (
+            <button key={t.key} className="advc-chip" onClick={() => { setView(t.key); setWhy(null); }}>{t.ask}</button>
           ))}
           <p className="muted" style={{ fontSize: 11, margin: "6px 0 0", width: "100%" }}>
             Decision support for the therapist. Changes no settings.

@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { getJson } from "../api";
+import { testName } from "./assessments";
 import { fmtDuration } from "../format";
 import type { Patient } from "./HomeScreen";
 import { AdvisorPanel } from "./AdvisorPanel";
 import { Icon } from "./Icon";
 import { initials } from "./parts";
+import { FitList } from "./fit";
 
 /**
  * Everything on file for one patient: who they are, and every session they
@@ -26,6 +28,8 @@ interface PastSession {
   main_cadence: number | null;
   main_step_length: number | null;
   status: string;
+  /** "therapy", or an assessment. */
+  kind?: string | null;
 }
 
 interface PatientFull extends Patient {
@@ -54,7 +58,7 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
   // The same bar the advisor uses: a few seconds of stepping on and off is not
   // a point on a recovery curve, and on the first rig such sessions were most
   // of the history.
-  const trend = sessions.filter((s) => s.main_cadence && s.walking_s >= 60 && s.steps_accepted >= 40)
+  const trend = sessions.filter((s) => (s.kind ?? "therapy") === "therapy" && s.main_cadence && s.walking_s >= 60 && s.steps_accepted >= 40)
     .slice(0, 12).reverse();
 
   return (
@@ -90,15 +94,14 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
             Previous sessions{sessions.length ? ` (${sessions.length})` : ""}
           </div>
 
-          {sessions.length === 0 && (
-            <div className="prod-empty">
-              No sessions yet. Tap <strong>Start session</strong> to record the first one.
-            </div>
-          )}
-
-          <div style={{ display: "grid", gap: 6 }}>
-            {sessions.map((s) => (
-              <button key={s.id} className="pt-row" onClick={() => onOpenSession(s.id)}>
+          <FitList items={sessions} keyOf={(s) => s.id} gap={6} label="Session pages"
+            empty={(
+              <div className="prod-empty">
+                No sessions yet. Tap <strong>Start session</strong> to record the first one.
+              </div>
+            )}
+            render={(s) => (
+              <button className="pt-row" onClick={() => onOpenSession(s.id)}>
                 <span className="pt-date">
                   <strong>
                     {new Date(s.started_at).toLocaleDateString(undefined,
@@ -108,6 +111,7 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
                     {new Date(s.started_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
                   </span>
                   {s.status !== "completed" && <span style={{ color: "var(--danger)" }}>{s.status}</span>}
+                  {testName(s.kind) && <span className="prod-tag">{testName(s.kind)}</span>}
                 </span>
                 <span className="pt-meta">
                   {[
@@ -119,8 +123,7 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
                 </span>
                 <span className="go" aria-hidden="true">›</span>
               </button>
-            ))}
-          </div>
+            )} />
         </div>
 
         {advisor && (

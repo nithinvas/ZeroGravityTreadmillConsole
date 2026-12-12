@@ -220,3 +220,45 @@ describe("calibrating again", () => {
     expect(screen.getByText(/emptying the chamber first — about \d+ s/i)).toBeInTheDocument();
   });
 });
+
+describe("when the pump stops, and skipping it", () => {
+  let calls: { url: string; body: unknown }[];
+  const ours = calibratedAt("2026-11-14T11:01:30Z");
+
+  beforeEach(() => {
+    calls = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
+      return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
+    }) as unknown as typeof fetch);
+  });
+
+  it("lets the session start at full weight even with a pump fault", () => {
+    // Skipping offloading must always be possible: a calibration that failed
+    // because the board dropped out cannot keep the patient from walking.
+    const fault: BwsState = { ...BWS_CALIBRATED, state: "fault", power_percent: 0,
+                              fault: "The board disconnected while the pump was running." };
+    expect(offloadReady(fault, 0, T0).ok).toBe(true);
+    expect(offloadReady(fault, 40, T0).ok).toBe(false);
+  });
+
+  it("a hold the board dropped can be cleared and resumed in one tap", async () => {
+    const dropped: BwsState = { ...ours, state: "fault", power_percent: 0,
+                                fault: "The board disconnected while the pump was running." };
+    render(<MachineOffload snapshot={snap(dropped)} bws={40}
+      setBws={() => {}} calStartedAt={T0} setCalStartedAt={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /clear and hold 40% again/i }));
+    await vi.waitFor(() => expect(calls.map((c) => c.url)).toEqual(["/api/bws/rearm", "/api/bws/offload"]));
+    expect(calls[1].body).toEqual({ percent: 40 });
+  });
+
+  it("a calibration the board dropped can be cleared and run again", async () => {
+    const dropped: BwsState = { ...BWS_CALIBRATED, mapping: null, state: "fault", power_percent: 0,
+                                gauge_psi: 0, fault: "The board disconnected while the pump was running." };
+    render(<MachineOffload snapshot={snap(dropped)} bws={0}
+      setBws={() => {}} calStartedAt={T0} setCalStartedAt={() => {}} />);
+    expect(screen.getByRole("button", { name: /^clear and re-arm$/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /clear and calibrate again/i }));
+    await vi.waitFor(() => expect(calls.map((c) => c.url)).toEqual(["/api/bws/rearm", "/api/bws/calibrate"]));
+  });
+});
