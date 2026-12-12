@@ -1,7 +1,17 @@
 // Shared test fixtures, so a new field on a shared shape is one edit rather than
 // one per test file.
 
-import type { HeightState, TreadmillState } from "./types";
+import type { BwsState, Capabilities, HeightState, TreadmillState } from "./types";
+
+/** A machine with the actuator and the treadmill, but no balloon hardware. */
+export const CAPABILITIES: Capabilities = {
+  belt_height: true, body_weight_support: false, treadmill: true,
+};
+
+/** The load cells and nothing else: the prototype rigs in the field today. */
+export const NO_EXTRAS: Capabilities = {
+  belt_height: false, body_weight_support: false, treadmill: false,
+};
 
 /** Homed and idle: the normal state before a session. */
 export const HEIGHT_READY: HeightState = {
@@ -61,3 +71,33 @@ export function drivingAt(kph: number, incline = 0): TreadmillState {
     reported_incline_percent: incline,
   };
 }
+
+/** No pump fitted: every console in the field today. */
+export const BWS_ABSENT: BwsState = {
+  available: false, state: "unavailable", fault: "", prompt: "", power_percent: 0,
+  gauge_psi: null, absolute_psi: null, ambient_psi: null, pressure_fresh: false,
+  saturated: false, tared: false, calibrated: false, ceiling_psi: 0.85,
+  target_offload: null, settled: false, deck_kg: null, deck_stable: null,
+  measured_offload: null, calibration: null, mapping: null,
+  commands: { sent: 0, refused: 0, queued: 0 },
+};
+
+/** A pump that is fitted, tared and calibrated: the rig after bring-up. */
+export const BWS_CALIBRATED: BwsState = {
+  ...BWS_ABSENT,
+  available: true, state: "idle", power_percent: 0,
+  gauge_psi: 0, absolute_psi: 14.7, ambient_psi: 14.7, pressure_fresh: true,
+  tared: true, calibrated: true, deck_kg: 99.8, deck_stable: true,
+  mapping: {
+    slope: 0.0046, intercept: 0.0001, baseline_kg: 99.8, ambient_psi: 14.7,
+    created_at: "2026-11-08T09:00:00Z", max_offload_percent: 80.6,
+    quality: { r_squared: 0.9999, max_residual_psi: 0.0003,
+               max_residual_fraction: 0.001, ok: true, problem: "" },
+    points: [
+      { offload_percent: 0, gauge_psi: 0, power_percent: 0, deck_kg: 99.8, at_s: 29.5 },
+      { offload_percent: 31.1, gauge_psi: 0.1436, power_percent: 36, deck_kg: 68.8, at_s: 47.6 },
+      { offload_percent: 55.5, gauge_psi: 0.2558, power_percent: 50, deck_kg: 44.4, at_s: 60.6 },
+      { offload_percent: 80.6, gauge_psi: 0.3708, power_percent: 63, deck_kg: 19.4, at_s: 73.5 },
+    ],
+  },
+};

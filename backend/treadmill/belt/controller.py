@@ -45,6 +45,14 @@ ZERO_FRAMES_FOR_STOPPED = 3
 #: which is how long the motor may take to move at all.
 START_GRACE_S = 6.0
 MAX_LOG_ENTRIES = 200
+#: Gaps between automatic connection attempts: quick at first, so a treadmill
+#: switched on a moment after the console is found at once, then once a minute
+#: so a machine that is simply not there does not keep the radio busy.
+RETRY_DELAYS_S = (2.0, 5.0, 10.0, 20.0, 30.0, 60.0)
+#: How often the watchdog looks at the link.
+WATCH_INTERVAL_S = 1.0
+#: How long a scan for nearby treadmills listens.
+SCAN_TIMEOUT_S = 8.0
 
 
 class ConnectionState(StrEnum):
@@ -95,6 +103,8 @@ class TreadmillController:
         self.target_speed_kph: float | None = None
         self.target_incline_percent: float | None = None
         self.reported_speed_kph: float | None = None
+        #: From the treadmill's own sensor (hand grips or a strap), when it has one.
+        self.heart_rate_bpm: int | None = None
         self.reported_incline_percent: float | None = None
         self.running = False
         self.last_error = ""
@@ -112,6 +122,15 @@ class TreadmillController:
         #: wrote a phantom condition at the old speed into the session.
         self._expect_stopped = False
         self._started_monotonic = time.monotonic()
+        #: Off once an operator presses Disconnect: the watchdog then leaves the
+        #: link alone until somebody presses Connect.
+        self.auto_connect = True
+        #: Set when a working link dropped by itself; cleared by the next connect.
+        #: The belt carries on without us, so this is the one to shout about.
+        self.link_lost = False
+        self._attempt = 0
+        self._next_attempt_at = 0.0
+        self._scan_lock = asyncio.Lock()
 
     # ---- state ------------------------------------------------------------
 
@@ -148,18 +167,41 @@ class TreadmillController:
             "reported_speed_kph": _round(self.reported_speed_kph, 2),
             "target_incline_percent": _round(self.target_incline_percent, 1),
             "reported_incline_percent": _round(self.reported_incline_percent, 1),
+            "heart_rate_bpm": self.heart_rate_bpm,
             "limits": self.limits.as_dict(),
             "session_start_speed_kph": ftms.SESSION_START_SPEED_KPH,
             "last_error": self.last_error,
+            "auto_connect": self.auto_connect,
+            "link_lost": self.link_lost,
+            "retry_in_s": self.retry_in_s,
+            "scanning": self._scan_lock.locked(),
+            #: The treadmill this console is pinned to, or None for the first found.
+            "address": getattr(self.link, "address", None),
+            "connected_address": getattr(self.link, "connected_address", None) if self.ready else None,
         }
+
+    @property
+    def retry_in_s(self) -> int | None:
+        """Seconds until the watchdog tries again, while it is waiting to."""
+        if self.link is None or not self.auto_connect or self.ready or self._connect_lock.locked():
+            return None
+        return max(0, round(self._next_attempt_at - time.monotonic()))
 
     def recent_log(self, limit: int = 60) -> list[dict[str, Any]]:
         return [line.as_dict() for line in self.log[-limit:]]
 
     # ---- connecting -------------------------------------------------------
 
-    async def connect(self) -> dict[str, Any]:
-        """Finds and prepares the treadmill. Safe to call when already connected."""
+    async def connect(self, *, by_operator: bool = True) -> dict[str, Any]:
+        """Finds and prepares the treadmill. Safe to call when already connected.
+
+        An operator's Connect also switches the watchdog back on after a
+        Disconnect, and makes it try again straight away.
+        """
+        if by_operator:
+            self.auto_connect = True
+            self._attempt = 0
+            self._next_attempt_at = 0.0
         if self.link is None:
             raise TreadmillError(
                 "This console was started without treadmill control "
@@ -170,36 +212,143 @@ class TreadmillController:
             return self.snapshot()
         if self._connect_lock.locked():
             raise TreadmillError("A connection attempt is already running.")
+        if self._scan_lock.locked():
+            raise TreadmillError("A scan for treadmills is running. Try again when it finishes.")
 
         async with self._connect_lock:
-            await self._drop_link()
+            # After a dropped link the belt is still doing whatever it was: keep
+            # the last known state, so a running belt is not read as a fresh start.
+            await self._drop_link(keep_belt=self.link_lost)
             self._set_state(ConnectionState.CONNECTING, "Searching for the treadmill")
+            # The watchdog retries all day if the treadmill is off: the first
+            # failure is a warning, the repeats are only detail.
+            quiet = not by_operator and self._attempt > 0
             try:
                 name = await self.link.connect(self._on_notify)
             except TreadmillUnavailable as error:
-                return self._fail(str(error))
+                return self._fail(str(error), quiet=quiet)
             except (TimeoutError, ConnectionError, OSError) as error:
-                return self._fail(str(error) or error.__class__.__name__)
+                return self._fail(str(error) or error.__class__.__name__, quiet=quiet)
             self.device_name = name
+            was_lost, self.link_lost = self.link_lost, False
+            self._attempt = 0
             self._set_state(ConnectionState.READY, f"Connected to {name}")
-            self._note("info", f"Connected to {name}")
+            self._note("info", f"Reconnected to {name}" if was_lost else f"Connected to {name}")
+            log_event(log, logging.INFO, "ble.connected",
+                      f"Reconnected to {name}" if was_lost else f"Connected to {name}",
+                      device=name, reconnect=was_lost)
             await self._read_limits()
             await self._request_control()
             return self.snapshot()
 
     async def disconnect(self) -> dict[str, Any]:
+        """An operator's Disconnect: drops the link and keeps it dropped."""
+        self.auto_connect = False
+        self.link_lost = False
         await self._drop_link()
         self._set_state(ConnectionState.IDLE, "Not connected")
         self._note("info", "Disconnected")
         return self.snapshot()
 
-    async def _drop_link(self) -> None:
+    # ---- the watchdog -----------------------------------------------------
+
+    async def keep_connected(self) -> None:
+        """Runs for the life of the console: reconnects, and notices a dropped link."""
+        if self.link is None:
+            return
+        while True:
+            try:
+                await self.watch_once()
+            except Exception as error:  # the watchdog must outlive any one failure
+                log_event(log, logging.WARNING, "ble.watchdog_failed", f"Treadmill watchdog: {error}")
+            await asyncio.sleep(WATCH_INTERVAL_S)
+
+    async def watch_once(self) -> None:
+        """One look at the link: is a working link gone, and is it time to retry?"""
+        if self.link is None:
+            return
+        if self.state is ConnectionState.READY and not self.link.connected:
+            await self._lost()
+        if (not self.auto_connect or self.ready or self._connect_lock.locked()
+                or self._scan_lock.locked() or time.monotonic() < self._next_attempt_at):
+            return
+        try:
+            await self.connect(by_operator=False)
+        except TreadmillError:
+            pass
+        if not self.ready:
+            delay = RETRY_DELAYS_S[min(self._attempt, len(RETRY_DELAYS_S) - 1)]
+            self._attempt += 1
+            self._next_attempt_at = time.monotonic() + delay
+
+    async def _lost(self) -> None:
+        """The link dropped by itself: the treadmill went out of range or was switched off."""
+        was_running = self.running
+        await self._drop_link(keep_belt=True)
+        self.link_lost = True
+        self._attempt = 0
+        self._next_attempt_at = time.monotonic() + RETRY_DELAYS_S[0]
+        reason = ("The treadmill connection was lost while the belt was running. "
+                  "Use the treadmill's own STOP if needed; reconnecting…" if was_running
+                  else "The treadmill connection was lost; reconnecting…")
+        self._set_state(ConnectionState.FAILED, reason)
+        self.last_error = reason
+        self._note("error", reason)
+        log_event(log, logging.WARNING, "ble.link_lost", reason, belt_running=was_running)
+
+    # ---- choosing the machine ---------------------------------------------
+
+    async def scan(self) -> list[dict[str, Any]]:
+        """The treadmills in range, nearest first, with the chosen and connected one marked."""
+        if self.link is None:
+            raise TreadmillError("This console was started without treadmill control.")
+        if self._scan_lock.locked():
+            raise TreadmillError("A scan is already running.")
+        if self._connect_lock.locked():
+            raise TreadmillError("A connection attempt is running. Try again in a few seconds.")
+        async with self._scan_lock:
+            self._note("info", "Scanning for treadmills")
+            try:
+                found = await self.link.scan(SCAN_TIMEOUT_S)
+            except TreadmillUnavailable as error:
+                raise TreadmillError(str(error)) from error
+        connected = getattr(self.link, "connected_address", None) if self.ready else None
+        rows = [f.as_dict() for f in found]
+        if connected and all(r["address"] != connected for r in rows):
+            # A machine with a link open to us usually stops advertising.
+            rows.insert(0, {"name": self.device_name or connected, "address": connected, "rssi": None})
+        for row in rows:
+            row["chosen"] = row["address"] == self.link.address
+            row["connected"] = row["address"] == connected
+        self._note("info", f"Found {len(rows)} treadmill{'s' if len(rows) != 1 else ''}")
+        return rows
+
+    async def choose(self, address: str | None) -> dict[str, Any]:
+        """Pins the console to one treadmill (None: the first one found) and connects to it."""
+        if self.link is None:
+            raise TreadmillError("This console was started without treadmill control.")
+        self.link.address = address
+        connected = getattr(self.link, "connected_address", None)
+        if self.ready and address is not None and connected != address:
+            await self._drop_link()
+            self._set_state(ConnectionState.IDLE, "Switching to the chosen treadmill")
+        self._note("info", f"Treadmill chosen: {address}" if address else "Any treadmill in range")
+        self.auto_connect = True
+        self.link_lost = False
+        self._attempt = 0
+        self._next_attempt_at = 0.0
+        return self.snapshot()
+
+    async def _drop_link(self, *, keep_belt: bool = False) -> None:
+        """Closes the link. `keep_belt` keeps the belt's last known state: it runs on without us."""
         self.has_control = False
-        self.running = False
-        self.target_speed_kph = None
-        self.target_incline_percent = None
+        if not keep_belt:
+            self.running = False
+            self.target_speed_kph = None
+            self.target_incline_percent = None
         self.reported_speed_kph = None
         self.reported_incline_percent = None
+        self.heart_rate_bpm = None
         for future in self._pending.values():
             if not future.done():
                 future.cancel()
@@ -477,6 +626,9 @@ class TreadmillController:
                     self._set_running(False, "The belt has stopped")
         if parsed.inclination_percent is not None:
             self.reported_incline_percent = parsed.inclination_percent
+        # Kept fresh or cleared: a reading from a strap taken off minutes ago is
+        # not a heart rate. Zero is how some machines say "no contact".
+        self.heart_rate_bpm = parsed.heart_rate_bpm if parsed.heart_rate_bpm else None
         if not self.log or not any(line.text.startswith("Status frame") for line in self.log):
             # The first frame only: at ~1 Hz this would otherwise swamp the command
             # history, which is what the log is actually read for.
@@ -508,11 +660,12 @@ class TreadmillController:
             self.last_error = ""
         self._emit(TreadmillEvent("connection", detail))
 
-    def _fail(self, reason: str) -> dict[str, Any]:
+    def _fail(self, reason: str, *, quiet: bool = False) -> dict[str, Any]:
         self._set_state(ConnectionState.FAILED, reason)
         self.last_error = reason
-        self._note("error", reason)
-        log_event(log, logging.WARNING, "ble.connect_failed", reason)
+        if not quiet or not self.log or self.log[-1].text != reason:
+            self._note("error", reason)
+        log_event(log, logging.DEBUG if quiet else logging.WARNING, "ble.connect_failed", reason)
         return self.snapshot()
 
     def _emit(self, event: TreadmillEvent) -> None:

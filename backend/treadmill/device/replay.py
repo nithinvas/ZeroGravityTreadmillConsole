@@ -9,6 +9,7 @@ from pathlib import Path
 
 from treadmill.device.base import LinkState, StateChange, StateSink, Transfer, TransferSink
 from treadmill.logs import get_logger, log_event
+from treadmill.protocol.constants import Protocol
 from treadmill.storage.raw_format import header_of, iter_records
 
 log = get_logger("usb")
@@ -28,6 +29,27 @@ class ReplaySource:
         self._path = path
         self._speed = speed
         self._loop = loop
+        #: The protocol of the first segment read, so the console can check that
+        #: the decoder it is configured for is the one the recording needs.
+        self.protocol: Protocol | None = None
+
+    def protocol_of(self) -> Protocol | None:
+        """The recording's protocol, read before streaming starts.
+
+        A recording made against one firmware cannot be decoded as the other, and
+        a replay that silently produced nothing would be a puzzle. Reading the
+        header up front lets `treadmill serve` pick the right decoder itself.
+        """
+        if self.protocol is None:
+            for file in segment_files(self._path):
+                if not file.is_file():
+                    continue
+                try:
+                    self.protocol = header_of(file).protocol
+                except (OSError, ValueError):
+                    continue
+                break
+        return self.protocol
 
     def run(self, sink: TransferSink, on_state: StateSink, stop: threading.Event) -> None:
         files = [f for f in segment_files(self._path) if f.is_file()]
@@ -42,8 +64,10 @@ class ReplaySource:
                 except (OSError, ValueError) as error:
                     log_event(log, logging.ERROR, "usb.replay_unreadable", f"Cannot replay {file}: {error}")
                     continue
+                self.protocol = header.protocol
                 device = {"vid": f"{header.vid:04x}", "pid": f"{header.pid:04x}",
-                          "bcd_device": f"{header.bcd_device:04x}", "product": f"replay of {file.name}"}
+                          "bcd_device": f"{header.bcd_device:04x}",
+                          "product": f"replay of {file.name}"}
                 log_event(log, logging.INFO, "usb.connected", f"Replaying {file}", segment=number)
                 on_state(StateChange(LinkState.STREAMING, "Replaying", device=device, segment=number))
                 self._play(file, number, sink, stop)

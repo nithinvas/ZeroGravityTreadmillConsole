@@ -87,3 +87,22 @@ def test_logs_are_available_live_and_levels_change(tmp_path: Path) -> None:
         assert c.post("/api/logging", json={"component": "x", "level": "debug"}).status_code == 400
 
     assert (tmp_path / "logs" / "treadmill.jsonl").read_text().count("usb.connected") >= 1
+
+
+def test_an_unknown_api_address_is_not_found_rather_than_the_app_page(tmp_path) -> None:
+    from fastapi.testclient import TestClient
+
+    from treadmill.api.app import create_app
+    from treadmill.device.simulator import SimulatedBoard
+    from treadmill.logs import setup_logging
+    from treadmill.service import Console, ConsoleConfig
+
+    ui = tmp_path / "ui"
+    (ui / "assets").mkdir(parents=True)
+    (ui / "index.html").write_text("<html>app</html>")
+    setup_logging(None, console=False)
+    console = Console(SimulatedBoard(rate_hz=500.0), ConsoleConfig(tmp_path / "data", 500.0))
+    with TestClient(create_app(console, ui_dir=ui)) as c:
+        assert c.get("/api/staff").status_code == 404
+        assert c.get("/patients").text == "<html>app</html>"     # the app's own routes still load
+        assert c.get("/").headers["cache-control"] == "no-cache"  # never an old build after an update

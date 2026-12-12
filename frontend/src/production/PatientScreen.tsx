@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
 import { getJson } from "../api";
+import { testName } from "./assessments";
 import { fmtDuration } from "../format";
 import type { Patient } from "./HomeScreen";
+import { AdvisorPanel } from "./AdvisorPanel";
+import { Icon } from "./Icon";
 import { initials } from "./parts";
+import { FitList } from "./fit";
 
 /**
  * Everything on file for one patient: who they are, and every session they
@@ -24,6 +28,8 @@ interface PastSession {
   main_cadence: number | null;
   main_step_length: number | null;
   status: string;
+  /** "therapy", or an assessment. */
+  kind?: string | null;
 }
 
 interface PatientFull extends Patient {
@@ -38,6 +44,7 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
 }) {
   const [p, setP] = useState<PatientFull | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [advisor, setAdvisor] = useState(true);
 
   useEffect(() => {
     getJson<PatientFull>(`/api/patients/${encodeURIComponent(patientId)}`)
@@ -48,11 +55,15 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
   if (!p) return <div className="prod-empty">Loading…</div>;
 
   const sessions = [...(p.sessions ?? [])].sort((a, b) => b.started_at.localeCompare(a.started_at));
-  const trend = sessions.filter((s) => s.main_cadence).slice(0, 12).reverse();
+  // The same bar the advisor uses: a few seconds of stepping on and off is not
+  // a point on a recovery curve, and on the first rig such sessions were most
+  // of the history.
+  const trend = sessions.filter((s) => (s.kind ?? "therapy") === "therapy" && s.main_cadence && s.walking_s >= 60 && s.steps_accepted >= 40)
+    .slice(0, 12).reverse();
 
   return (
-    <div style={{ padding: 22, maxWidth: 1080, margin: "0 auto" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 16, marginBottom: 18 }}>
+    <div className="pt-screen">
+      <div className="pt-head">
         <div className="prod-avatar" style={{ width: 52, height: 52, fontSize: 18 }}>{initials(p.name)}</div>
         <div>
           <h2 style={{ margin: 0 }}>{p.name}<span className="pid" style={{ marginLeft: 10 }}>{p.id}</span></h2>
@@ -64,49 +75,62 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
         </div>
         <div style={{ marginLeft: "auto", display: "flex", gap: 10 }}>
           <button className="prod-btn ghost" onClick={onBack}>Back</button>
+          <button className={`prod-btn${advisor ? " on" : ""}`} aria-pressed={advisor}
+                  onClick={() => setAdvisor((a) => !a)}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <Icon name="spark" size={18} /> AI Advisor
+          </button>
           <button className="prod-btn primary big" onClick={() => onStart(p)}>Start session</button>
         </div>
       </div>
 
-      {trend.length > 2 && <CadenceTrend sessions={trend} />}
+      {/* The session history is the page; the advisor is a side panel beside
+          it, like a coding assistant's chat, and closes out of the way. */}
+      <div className={`pt-cols${advisor ? " with-advisor" : ""}`}>
+        <div className="pt-left">
+          {trend.length > 2 && <CadenceTrend sessions={trend} />}
 
-      <div className="prod-eyebrow" style={{ marginTop: 18 }}>
-        Previous sessions{sessions.length ? ` (${sessions.length})` : ""}
-      </div>
+          <div className="prod-eyebrow" style={{ marginTop: trend.length > 2 ? 14 : 0 }}>
+            Previous sessions{sessions.length ? ` (${sessions.length})` : ""}
+          </div>
 
-      {sessions.length === 0 && (
-        <div className="prod-empty">
-          No sessions yet. Tap <strong>Start session</strong> to record the first one.
-        </div>
-      )}
-
-      <div style={{ display: "grid", gap: 10 }}>
-        {sessions.map((s) => (
-          <button key={s.id} className="prod-patient" onClick={() => onOpenSession(s.id)}>
-            <div className="who">
-              <div className="name">
-                {new Date(s.started_at).toLocaleDateString(undefined,
-                  { weekday: "short", day: "numeric", month: "short" })}
-                <span className="pid">
-                  {new Date(s.started_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
+          <FitList items={sessions} keyOf={(s) => s.id} gap={6} label="Session pages"
+            empty={(
+              <div className="prod-empty">
+                No sessions yet. Tap <strong>Start session</strong> to record the first one.
+              </div>
+            )}
+            render={(s) => (
+              <button className="pt-row" onClick={() => onOpenSession(s.id)}>
+                <span className="pt-date">
+                  <strong>
+                    {new Date(s.started_at).toLocaleDateString(undefined,
+                      { weekday: "short", day: "numeric", month: "short" })}
+                  </strong>
+                  <span className="mono muted">
+                    {new Date(s.started_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
+                  </span>
+                  {s.status !== "completed" && <span style={{ color: "var(--danger)" }}>{s.status}</span>}
+                  {testName(s.kind) && <span className="prod-tag">{testName(s.kind)}</span>}
                 </span>
-                {s.status !== "completed" && (
-                  <span className="tag" style={{ color: "var(--danger)" }}>{s.status}</span>
-                )}
-              </div>
-              <div className="meta">
-                {[
-                  fmtDuration(s.duration_s),
-                  `${s.steps_accepted ?? 0} steps`,
-                  s.distance_m ? `${s.distance_m.toFixed(1)} m` : null,
-                  s.main_cadence ? `${s.main_cadence.toFixed(0)} steps/min` : null,
-                  s.main_step_length ? `${s.main_step_length.toFixed(2)} m step` : null,
-                ].filter(Boolean).join(" · ")}
-              </div>
-            </div>
-            <div className="go">›</div>
-          </button>
-        ))}
+                <span className="pt-meta">
+                  {[
+                    fmtDuration(s.duration_s),
+                    `${s.steps_accepted ?? 0} steps`,
+                    s.main_cadence ? `${s.main_cadence.toFixed(0)}/min` : null,
+                    s.main_step_length ? `${s.main_step_length.toFixed(2)} m` : null,
+                  ].filter(Boolean).join(" · ")}
+                </span>
+                <span className="go" aria-hidden="true">›</span>
+              </button>
+            )} />
+        </div>
+
+        {advisor && (
+          <div className="pt-right">
+            <AdvisorPanel patientId={p.id} onClose={() => setAdvisor(false)} />
+          </div>
+        )}
       </div>
     </div>
   );

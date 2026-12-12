@@ -117,17 +117,6 @@ input, select {
 .recordings th, .recordings td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .recordings th { color: var(--muted); font-weight: 600; }
 
-.log-lines {
-  list-style: none; margin: 10px 0 0; padding: 0; max-height: 420px; overflow-y: auto;
-  font-size: 0.82rem; line-height: 1.45;
-}
-.log-lines li { padding: 3px 0; border-bottom: 1px solid #20262e; word-break: break-word; }
-.log-level { text-transform: uppercase; font-weight: 700; font-size: 0.72rem; }
-.log-debug .log-level { color: var(--muted); }
-.log-info .log-level { color: var(--accent); }
-.log-warning .log-level { color: var(--warn); }
-.log-error .log-level { color: var(--bad); }
-
 .tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
 .tab {
   min-height: 52px; padding: 0 26px; border-radius: 10px; border: 1px solid var(--line);
@@ -311,3 +300,130 @@ canvas.chart.short { height: 140px; }
 .key.primary { background: var(--accent, #2f6f9f); border-color: var(--accent, #2f6f9f); color: #fff; }
 /* The docked keyboard must never sit on top of the last field on a page. */
 body:has(.keyboard) main { padding-bottom: 340px; }
+
+/* ---- offload bring-up -------------------------------------------------- */
+/* A technician's screen. The warning is part of the layout rather than a
+   dismissible banner, because what it says stays true for as long as this
+   firmware is on the board. */
+.warn-box {
+  border: 1px solid var(--warn, #b4690e);
+  border-left-width: 4px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--warn, #b4690e) 8%, transparent);
+  padding: 12px 14px;
+  margin: 12px 0 16px;
+  font-size: 13px;
+}
+.warn-box ul { margin: 8px 0 0; padding-left: 20px; }
+.warn-box li { margin: 4px 0; }
+
+.panel.offload h3 { margin: 22px 0 4px; font-size: 14px; }
+.panel.offload .row { display: flex; gap: 10px; align-items: center; margin: 8px 0; }
+.panel.offload p.muted { margin: 4px 0 8px; font-size: 13px; }
+.panel.offload .prompt {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent, #2f6fd0) 10%, transparent);
+  font-weight: 600;
+}
+
+.readouts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.readout {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.readout.warn { border-color: var(--warn, #b4690e); }
+.readout .l { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.65; }
+.readout .v { font-size: 20px; font-weight: 700; line-height: 1.2; }
+.readout .u { font-size: 11px; opacity: 0.65; }
+
+.cal-progress { margin: 10px 0; }
+.cal-progress .dots { display: flex; gap: 6px; margin: 10px 0; }
+.cal-progress .dots .dot {
+  width: 12px; height: 12px; border-radius: 50%;
+  border: 1px solid var(--line); background: transparent;
+}
+.cal-progress .dots .dot.on { background: var(--ok, #2e7d32); border-color: var(--ok, #2e7d32); }
+
+.mapping { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+
+/* Settings > Offload: the pressure packet log */
+.plog-table { max-height: 340px; overflow: auto; border: 1px solid var(--line, #2a313b); border-radius: 8px; }
+.plog-table table { width: 100%; margin: 0; }
+.plog-table thead th { position: sticky; top: 0; background: var(--panel, #161b22); }
+.plog-table td, .plog-table th { padding: 3px 10px; font-size: 12.5px; white-space: nowrap; }
+.plog-table tr.rep td { opacity: 0.5; }
+.plog-table tr.warn td { color: var(--warn, #f5b041); opacity: 1; }
+.plog-table tr.bad td { color: var(--danger, #e5534b); font-weight: 700; opacity: 1; }
+
+/* Settings -> COP: the load-cell spacing. */
+.deck-panel .pill .dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+.deck-layout { display: flex; gap: 24px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
+.deck-drawing { width: 260px; max-width: 100%; height: auto; flex: none; }
+.deck-outline { fill: var(--panel-2); stroke: var(--line); }
+.deck-cell { fill: var(--accent); opacity: .85; }
+.deck-cell-label { fill: var(--bg); font-size: 9px; font-weight: 700; }
+.deck-note { fill: var(--muted); font-size: 11px; }
+.deck-dim { stroke: var(--warn); stroke-width: 1.5; }
+.deck-dim-label { fill: var(--warn); font-size: 12px; font-weight: 700; }
+.deck-fields { display: grid; gap: 14px; flex: 1; min-width: 240px; }
+.deck-field { display: grid; gap: 6px; font-weight: 600; }
+.deck-field small { color: var(--muted); font-weight: 400; }
+.deck-input { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.deck-input input {
+  width: 7ch; font-size: 1.6rem; font-weight: 800; text-align: center;
+  font-variant-numeric: tabular-nums; padding: 6px 8px;
+}
+.deck-panel .ok { color: var(--ok); }
+
+/* Settings -> COP: the live test screen. */
+.cop-live .pill .dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+.cop-banner { margin: 12px 0 8px; padding: 10px 14px; border-radius: 10px; font-weight: 700; font-size: 1.05rem;
+  border: 1px solid var(--line); background: var(--panel-2); }
+.cop-banner.ok { color: var(--ok); border-color: rgba(62,207,142,.45); background: rgba(62,207,142,.08); }
+.cop-banner.warn { color: var(--warn); border-color: rgba(245,176,65,.5); background: rgba(245,176,65,.1); }
+.cop-warn { margin: 6px 0; padding: 8px 12px; border-radius: 8px; color: var(--warn); font-size: .92rem;
+  border: 1px solid rgba(245,176,65,.4); background: rgba(245,176,65,.07); }
+.cop-grid { display: grid; grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); gap: 18px; align-items: start; margin-top: 8px; }
+.cop-svg { width: 100%; height: auto; display: block; }
+.cop-outline { fill: var(--panel-2); stroke: var(--line); }
+.cop-band { fill: rgba(62,207,142,.10); }
+.cop-mid { stroke: var(--line); stroke-dasharray: 3 4; }
+.cop-note { fill: var(--muted); font-size: 11px; }
+.cop-cell { fill: var(--accent); opacity: .8; }
+.cop-lane { stroke: var(--accent); stroke-dasharray: 5 4; opacity: .7; }
+.cop-trail { fill: none; stroke: var(--ok); stroke-width: 1.2; opacity: .35; stroke-linejoin: round; }
+.cop-trail.recent { stroke-width: 2; opacity: 1; }
+.cop-dot { fill: #fff; stroke: var(--ok); stroke-width: 2; }
+.cop-cross { fill: rgba(245,176,65,.25); stroke: var(--warn); stroke-width: 1.5; }
+.cop-centre { fill: var(--warn); }
+.cop-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.cop-tile, .cop-corner { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; }
+.cop-tile .metric-label, .cop-corner .metric-label { font-size: .8rem; }
+.cop-tile-v { font-size: 1.15rem; font-weight: 800; margin: 3px 0 2px; font-variant-numeric: tabular-nums; }
+.cop-tile .metric-unit, .cop-corner .metric-unit { color: var(--muted); font-size: .8rem; }
+.cop-live h3 { margin: 18px 0 6px; font-size: 1rem; }
+.cop-corners { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; max-width: 420px; }
+.cop-corner.on { border-color: var(--ok); background: rgba(62,207,142,.12); }
+@media (max-width: 900px) { .cop-grid { grid-template-columns: 1fr; } }
+
+/* Service: choosing which treadmill the console drives. */
+.treadmill-picker { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line, #263241); }
+.treadmill-picker h3 { margin: 0 0 6px; font-size: 14px; }
+.treadmill-found { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.treadmill-found li {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 10px; border: 1px solid var(--line, #263241); border-radius: 8px;
+}
+.treadmill-found .pill { margin-left: 8px; }
+
+/* The wrist band's readings on the Service screen. */
+.band-readings { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 10px 0; }
+.band-readings strong { font: 700 22px ui-monospace, monospace; }

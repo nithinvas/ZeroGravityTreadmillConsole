@@ -103,9 +103,21 @@ if [ "$WITH_KIOSK" = 1 ]; then
         echo "         See docs/deployment.md, section 'Ubuntu'." >&2
     fi
 fi
-apt-get update -qq
-apt-get install -y -qq "${PACKAGES[@]}"
-note "installed: ${PACKAGES[*]}"
+# Only what is missing, and nothing at all when nothing is: a console in a
+# clinic has no internet, and a redeploy must not fail because apt wanted to
+# fetch a newer rsync it does not need. (It did, on 21 November, when the rig's
+# DNS went down.)
+MISSING=()
+for p in "${PACKAGES[@]}"; do
+    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || MISSING+=("$p")
+done
+if [ "${#MISSING[@]}" = 0 ]; then
+    note "all packages already installed; apt not needed (works offline)"
+else
+    apt-get update -qq || echo "WARNING: could not refresh the package lists; trying with what is cached." >&2
+    apt-get install -y -qq "${MISSING[@]}"
+    note "installed: ${MISSING[*]}"
+fi
 
 # Wireless firmware. Which package is needed depends on the card, and that varies
 # between units of the same model — the first appliance shipped with a Realtek
@@ -117,6 +129,10 @@ note "installed: ${PACKAGES[*]}"
 # will be unreachable, so a missing one is worth saying out loud.
 FIRMWARE_FOUND=0
 for fw in firmware-realtek firmware-iwlwifi firmware-atheros; do
+    if dpkg-query -W -f='${Status}' "$fw" 2>/dev/null | grep -q "install ok installed"; then
+        FIRMWARE_FOUND=1
+        continue
+    fi
     if installable "$fw"; then
         apt-get install -y -qq "$fw" && { note "installed: $fw"; FIRMWARE_FOUND=1; }
     fi

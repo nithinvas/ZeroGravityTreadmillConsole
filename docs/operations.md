@@ -44,10 +44,16 @@ After provisioning, on site:
    coefficients, and a single-capture calibration cannot tell you that one cell
    is dead. Put a known mass over each corner in turn and confirm all four
    respond.
-3. Create the first technician from the lock screen.
-4. If more than one treadmill is in Bluetooth range, pin yours in
-   `/etc/treadmill/treadmill.env` with `--treadmill-address`, or the console
-   will connect to whichever answers first — possibly the one in the next room.
+3. Open Treadmill settings (the gear on the home screen) and choose the settings
+   PIN. Until it is set, whoever opens Settings first sets it.
+4. **Connect the treadmill.** Close or unpair the old tablet app first: the
+   treadmill accepts one Bluetooth connection at a time. The console connects
+   by itself at start-up and whenever the link drops; the top bar says
+   "Treadmill connected" when it has. If more than one treadmill is in range,
+   pin yours on **Service → Session → Which treadmill → Scan for treadmills →
+   Use this one**, or the console connects to whichever answers first —
+   possibly the one in the next room. The choice is kept in
+   `/var/lib/treadmill/treadmill.json` and replaces `--treadmill-address`.
 
 The whole provisioning path is tested on a clean container by
 `./deploy/test-provision.sh`, which also checks the console then serves the API,
@@ -151,6 +157,10 @@ What a service engineer should do, in order:
    survive a corrupted database, not a failed drive.
 5. **Run a short session and read the report** before leaving, as proof the
    whole chain works — acquisition, gait, weight bearing, storage.
+6. **Check the wrist band**: Service → Session → Wrist band shows this machine's
+   band, its battery, and — on a wrist — SpO2 within ~10 s and heart rate within
+   ~35 s. A band that will not connect is nearly always held by a phone running
+   the JCVital app: close it.
 
 Everything that affects measurement lives behind the Service screen, reachable
 only by a technician.
@@ -165,7 +175,7 @@ at more than a handful of sites.
 **The customer has no way to contact Rehax.** There is no phone number, no email
 and no reference on any screen. A clinic with a problem has to already know who
 to call and what to call the machine. The cheapest fix in this document: a
-support line and the machine's serial on the lock screen and the service screen.
+support line and the machine's serial on the home screen and the service screen.
 
 **There is no remote access in production.** Tailscale is installed only with
 `--with-tailscale`, and only for development — it is to be removed before
@@ -174,8 +184,18 @@ whatever network the clinic happens to have. Support is currently "drive there".
 
 **The service login does not exist.** The design is settled — per-machine
 secrets, short typed codes, expiry, each engineer identified — and roughly a
-week's work, but today a technician PIN is all there is, and nothing
-distinguishes a Rehax engineer from clinic staff.
+week's work, but today one settings PIN per machine is all there is, and
+nothing distinguishes a Rehax engineer from clinic staff.
+
+**Sign-in.** There are no staff accounts on the screen. Sessions, assessments
+and patient records are open to whoever is at the machine; only Treadmill
+settings (the gear) asks for the machine's settings PIN. The first visit sets
+it. A forgotten PIN is cleared at the mini PC, after which the next visit to
+Settings asks for a new one:
+
+```bash
+sudo /opt/treadmill/current/backend/.venv/bin/treadmill settings-pin --clear --data-dir /var/lib/treadmill
+```
 
 **The machine cannot tell *you* anything is wrong.** It now notices a dead load
 cell and says so on its own screen -- see the deck self-check -- but it is
@@ -193,7 +213,7 @@ session history, plus database backups. Anyone who removes the drive reads all
 of it.
 
 **The API has no authentication.** Forty-eight endpoints, no authorisation
-checks; the PIN gate is enforced in the browser only. It is bounded today by
+checks; the settings PIN is enforced in the browser only. It is bounded today by
 binding to localhost, which stops being a boundary the moment anything else can
 reach that port.
 
@@ -201,7 +221,7 @@ reach that port.
 
 1. Support contact and serial number on screen — hours of work, removes the
    worst gap.
-2. API authentication — the roles are decorative without it.
+2. API authentication — the settings PIN is enforced in the browser only.
 3. The service login.
 5. Disk encryption.
 6. Fleet view and remote access, together, since they are the same problem.

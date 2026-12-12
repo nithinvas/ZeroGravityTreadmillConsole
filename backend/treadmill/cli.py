@@ -18,12 +18,15 @@ from treadmill import __version__
 from treadmill.protocol.constants import (
     CHANNEL_NAMES,
     DEFAULT_NOMINAL_RATE_HZ,
+    DEFAULT_PROTOCOL,
     PACKET_SIZE,
     USB_DATA_ENDPOINT,
     USB_DATA_INTERFACE,
     USB_PRODUCT_ID,
     USB_VENDOR_ID,
+    Protocol,
 )
+from treadmill.protocol.frames import nearest_rate_index
 
 
 def default_data_dir() -> Path:
@@ -59,11 +62,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
     data_dir = Path(args.data_dir).expanduser()
     setup_logging(data_dir / "logs", level=logging.getLevelName(args.log_level.upper()))
     source = make_source(args)
+    protocol = resolve_protocol(args, source)
     console = Console(
         source,
-        ConsoleConfig(data_dir=data_dir, nominal_rate_hz=args.nominal_rate),
+        ConsoleConfig(data_dir=data_dir, nominal_rate_hz=args.nominal_rate, protocol=protocol),
         make_treadmill(args),
         make_height(args, source),
+        make_bws(args, source),
+        make_band(args),
     )
     ui_dir = default_ui_dir()
     if ui_dir is None:
@@ -76,13 +82,46 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def resolve_protocol(args: argparse.Namespace, source: Any) -> Protocol:
+    """Which firmware's packets to decode.
+
+    A recording knows its own protocol, and a simulator is whichever one it
+    simulates, so neither needs the flag. Only a real board does, because nothing
+    in its USB descriptors distinguishes the two firmwares -- same vendor and
+    product id, same strings, same bcdDevice.
+    """
+    recorded = getattr(source, "protocol_of", None)
+    if recorded is not None:
+        found = recorded()
+        if found is not None:
+            return Protocol(str(found))
+    configured = getattr(source, "protocol", None)
+    if configured is not None:
+        return Protocol(str(configured))
+    return Protocol(str(args.protocol))
+
+
 def make_source(args: argparse.Namespace) -> Any:
     if args.source == "usb":
         from treadmill.device.usb_source import UsbSource
-        return UsbSource()
+
+        protocol = Protocol(args.protocol)
+        rate_index = None
+        if protocol is Protocol.LINK:
+            # This firmware starts at 1953 Sa/s whatever we want, so ask for the
+            # configured rate as soon as the link is up.
+            rate_index = nearest_rate_index(args.nominal_rate)
+        return UsbSource(protocol=protocol, rate_index=rate_index)
     if args.source in ("sim", "sim-bug"):
         from treadmill.device.simulator import SimulatedBoard
         return SimulatedBoard(rate_hz=args.nominal_rate, packing_bug=args.source == "sim-bug")
+    if args.source == "sim-link":
+        from treadmill.bws.chamber import ChamberModel
+        from treadmill.device.simulator import SimulatedLinkBoard
+        # A chamber, so the pump and the pressure sensor are there too and the
+        # whole offload procedure can be walked through without a rig.
+        return SimulatedLinkBoard(rate_index=nearest_rate_index(args.nominal_rate),
+                                  chamber=ChamberModel())
     if args.source == "replay":
         from treadmill.device.replay import ReplaySource
         if not args.replay:
@@ -100,8 +139,43 @@ def make_height(args: argparse.Namespace, source: Any) -> Any:
     if args.height == "sim":
         from treadmill.height.link import SimulatedHeightMechanism
         return HeightController(SimulatedHeightMechanism())
+    if Protocol(str(args.protocol)) is Protocol.LINK:
+        # That firmware has no UART relay and no stepper code, and the endpoint
+        # the commands went down now carries the load-cell link. Reporting the
+        # mechanism as absent is the truth; offering buttons that cannot work and
+        # fail one at a time is not.
+        print("note: belt height is not available with --protocol link: that firmware "
+              "has no height support", file=sys.stderr)
+        return HeightController(None)
     from treadmill.height.link import UsbHeightLink
     return HeightController(UsbHeightLink(source))
+
+
+def make_bws(args: argparse.Namespace, source: Any) -> Any:
+    """The air pump and its pressure sensor, or nothing.
+
+    Off unless asked for. The pump has no watchdog and no vent, so a console
+    that can drive it is a console someone has decided to stand next to --
+    that decision is a flag on the command line, not a default.
+    """
+    from treadmill.bws.controller import BwsController
+
+    if args.pump == "none":
+        return BwsController(None)
+    if Protocol(str(args.protocol)) is not Protocol.LINK:
+        print("note: the air pump needs --protocol link; the older firmware has "
+              "no pump or pressure support", file=sys.stderr)
+        return BwsController(None)
+    if getattr(source, "queue_payload", None) is None:
+        print(f"note: the '{source.name}' source cannot send commands, so the air "
+              "pump is unavailable", file=sys.stderr)
+        return BwsController(None)
+    from treadmill.bws.link import UsbBwsLink
+    print("WARNING: the air pump is enabled. The board has no watchdog and the "
+          "chamber has no vent, so if this console stops the pump keeps running. "
+          "Stay with the machine and keep the mains switch within reach.",
+          file=sys.stderr)
+    return BwsController(UsbBwsLink(source))
 
 
 def make_treadmill(args: argparse.Namespace) -> Any:
@@ -115,6 +189,26 @@ def make_treadmill(args: argparse.Namespace) -> Any:
         return TreadmillController(SimulatedTreadmill())
     from treadmill.belt.ble_link import BleTreadmillLink
     return TreadmillController(BleTreadmillLink(address=args.treadmill_address))
+
+
+def make_band(args: argparse.Namespace) -> Any:
+    """Builds the wrist-band controller: the real radio, a simulated band, or none.
+
+    With the real radio and no band registered it never connects to anything:
+    a band is registered on the Service screen (or with --band-address).
+    """
+    from treadmill.band.controller import BandController
+
+    kind = getattr(args, "band", "none")
+    if kind == "none":
+        return BandController(None)
+    if kind == "sim":
+        from treadmill.band.link import SimulatedBand
+        band = SimulatedBand()
+        band.address = args.band_address or SimulatedBand.ADDRESS
+        return BandController(band)
+    from treadmill.band.link import BleBandLink
+    return BandController(BleBandLink(address=args.band_address))
 
 
 # ---------------------------------------------------------------- probe
@@ -314,7 +408,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     serve = sub.add_parser("serve", help="run the console (API + UI)")
-    serve.add_argument("--source", choices=["usb", "sim", "sim-bug", "replay"], default="usb")
+    serve.add_argument("--source", choices=["usb", "sim", "sim-bug", "sim-link", "replay"],
+                       default="usb")
+    serve.add_argument("--protocol", choices=[str(p) for p in Protocol], default=str(DEFAULT_PROTOCOL),
+                       help="which firmware the board runs: 'raw' for the bench board, "
+                            "'link' for the CH32X035 link-layer firmware. Ignored for "
+                            "replay and the simulators, which know their own.")
     serve.add_argument("--replay", help="recording directory or .tmraw file (with --source replay)")
     serve.add_argument("--speed", type=float, default=1.0, help="replay speed; 0 = as fast as possible")
     serve.add_argument("--loop", action="store_true", help="replay repeatedly")
@@ -325,10 +424,17 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--port", type=int, default=8080)
     serve.add_argument("--height", choices=["usb", "sim", "none"], default="usb",
                        help="belt-height control: over the board's USB link, simulated, or none")
+    serve.add_argument("--pump", choices=["usb", "none"], default="none",
+                       help="air pump and pressure sensor over the board's link "
+                            "(needs --protocol link); off by default")
     serve.add_argument("--treadmill", choices=["ble", "sim", "none"], default="ble",
                        help="treadmill control: real Bluetooth, a simulated machine, or none")
     serve.add_argument("--treadmill-address",
                        help="connect to this Bluetooth address instead of the first treadmill found")
+    serve.add_argument("--band", choices=["ble", "sim", "none"], default="ble",
+                       help="wrist band (heart rate, SpO2): real Bluetooth, a simulated band, or none")
+    serve.add_argument("--band-address",
+                       help="the band to use until one is registered on the Service screen")
     serve.add_argument("--log-level", default="info", choices=["debug", "info", "warning", "error"])
     serve.set_defaults(func=cmd_serve)
 
@@ -356,11 +462,30 @@ def main(argv: list[str] | None = None) -> int:
     backup.add_argument("--data-dir", default=str(default_data_dir()))
     backup.set_defaults(func=cmd_backup)
 
+    pin = sub.add_parser("settings-pin", help="clear a forgotten settings PIN")
+    pin.add_argument("--clear", action="store_true",
+                     help="forget the PIN, so the next visit to Settings sets a new one")
+    pin.add_argument("--data-dir", default=str(default_data_dir()))
+    pin.set_defaults(func=cmd_settings_pin)
+
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
     except KeyboardInterrupt:
         return 130
+
+
+def cmd_settings_pin(args: argparse.Namespace) -> int:
+    """The way back from a forgotten settings PIN: run at the machine, never over the screen."""
+    from treadmill.people.settings_pin import SettingsPin
+
+    pin = SettingsPin(Path(args.data_dir).expanduser() / "settings-pin.json")
+    if not args.clear:
+        print("A settings PIN is set." if pin.is_set() else "No settings PIN is set yet.")
+        return 0
+    print("Settings PIN cleared. The next visit to Settings asks for a new one."
+          if pin.clear() else "No settings PIN was set.")
+    return 0
 
 
 def cmd_backup(args: argparse.Namespace) -> int:

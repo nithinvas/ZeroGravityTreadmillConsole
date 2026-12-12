@@ -84,4 +84,42 @@ describe("readiness: a failed load cell", () => {
     } as unknown as Snapshot;
     expect(readiness(s)?.what).toMatch(/not connected/i);
   });
+
+  it("treats a board that decodes to nothing as a fault, not a warning", () => {
+    // The two firmwares are indistinguishable over USB, so the console can be
+    // pointed at the wrong one. The board then looks connected and streams
+    // bytes while reading no weight at all; that has to show as broken.
+    const s = {
+      ...ok,
+      warnings: [{ code: "no_samples", message: "Check the protocol setting." }],
+    } as unknown as Snapshot;
+    const r = readiness(s);
+    expect(r?.severity).toBe("bad");
+    expect(r?.what).toMatch(/sending nothing readable/i);
+    expect(r?.todo).toMatch(/protocol/i);
+  });
+});
+
+describe("readiness: technician diagnostics stay off the therapist's bar", () => {
+  // On the rig the bar read "2 pressure readings were dropped by the board. The
+  // host is not draining it fast enough" for the whole day, over the Staff and
+  // Service buttons. A therapist can do nothing about either; the Service
+  // screen still lists them for whoever can.
+  it("does not show dropped-reading counts to therapists", () => {
+    const s = { ...ok, warnings: [
+      { code: "pressure_gaps", message: "2 pressure readings were dropped by the board." },
+      { code: "device_gaps", message: "The board dropped 15843 samples in 3124 gaps." },
+    ] } as unknown as Snapshot;
+    expect(readiness(s)).toBeNull();
+  });
+
+  it("still shows a real warning alongside them, and counts only those", () => {
+    const s = { ...ok, warnings: [
+      { code: "device_gaps", message: "The board dropped 15843 samples." },
+      { code: "drift", message: "The deck has drifted 2 kg" },
+    ] } as unknown as Snapshot;
+    const r = readiness(s);
+    expect(r?.what).toBe("The deck has drifted 2 kg");
+    expect(r?.todo).toBeUndefined();
+  });
 });

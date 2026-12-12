@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import { getJson } from "../api";
-import { LineChart } from "../components/LineChart";
 import { CELL_COLOURS } from "../components/LiveChart";
 import { fmtDuration, fmtNum } from "../format";
 import type { SessionReport, Spread } from "../types";
 import { FootForceChart } from "./components/FootForceChart";
 import { WeightBearingReport } from "./components/WeightBearingReport";
+import { mmss } from "./OperationPanel";
+import { FitChart, FitList, useBoxSize } from "./fit";
+import { CopResult } from "./cop/CopResult";
+import { PaceReport } from "./PaceTestPanel";
 
 /**
  * What the therapist reads afterwards, and what goes in the patient's file.
@@ -13,9 +16,13 @@ import { WeightBearingReport } from "./components/WeightBearingReport";
  * The score at the top is a summary, not a measurement — it is spelled out
  * underneath so nobody treats an orange 74 as a diagnosis.
  */
+type ReportTab = "overview" | "charts" | "load" | "feet" | "deck" | "cop";
+
 export function ReportScreen({ id, onDone }: { id: string; onDone: () => void }) {
+  const [tab, setTab] = useState<ReportTab>("overview");
   const [report, setReport] = useState<SessionReport | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [copPart, setCopPart] = useState(0);
 
   useEffect(() => {
     getJson<SessionReport>(`/api/sessions/${encodeURIComponent(id)}`)
@@ -26,6 +33,7 @@ export function ReportScreen({ id, onDone }: { id: string; onDone: () => void })
   if (!report) return <div className="prod-empty">Loading the report…</div>;
 
   const { meta, summary, steps, trace } = report;
+  const copTests = report.cop_tests ?? [];
   const accepted = steps.filter((s) => s.accepted);
   const markers = meta.conditions.map((c) => ({
     x: c.start_s,
@@ -41,7 +49,7 @@ export function ReportScreen({ id, onDone }: { id: string; onDone: () => void })
   const score = gaitScore(summary?.blocks?.[0]?.cadence_spm, summary?.steps_accepted, summary?.steps_total);
 
   return (
-    <div className="prod-report">
+    <div className="fit-screen">
       <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
         <div>
           <h2 style={{ margin: 0 }}>{meta.details.patient_name || meta.details.patient_id}</h2>
@@ -65,62 +73,99 @@ export function ReportScreen({ id, onDone }: { id: string; onDone: () => void })
         <Tile label="Deck height" value={meta.height_mm ? `${meta.height_mm} mm` : "—"} />
       </div>
 
-      <div className="prod-two">
-        <div className="prod-card prod-score">
-          <div className="prod-eyebrow">Gait quality</div>
-          <div className="n">{score === null ? "—" : score}</div>
-          <div className="prod-progress" style={{ marginTop: 10 }}>
-            <span style={{ width: `${score ?? 0}%`, background: "var(--warn)" }} />
-          </div>
-          <p className="muted" style={{ fontSize: 12.5, marginBottom: 0 }}>
-            A summary of how much of the walk the engine could measure confidently, not a
-            clinical assessment. The numbers it is built from are below.
-          </p>
-        </div>
-        <div className="prod-card">
-          <div className="prod-eyebrow">Per condition</div>
-          <dl className="prod-dl">
-            {summary?.blocks.map((b) => (
-              <div key={b.condition.id}>
-                <dt>
-                  {b.condition.speed_kph === null ? "Belt stopped" : `${b.condition.speed_kph} km/h`}
-                  {" "}· {b.steps_accepted} steps
-                </dt>
-                <dd>
-                  {spread(b.cadence_spm, 1)} /min · {spread(b.step_length_m, 2)} m
-                </dd>
+      {report.pace_test && <PaceReport saved={report.pace_test} />}
+
+      {summary?.operation && <OperationTiles op={summary.operation} />}
+
+      <div className="prod-tabs" style={{ margin: 0, flex: "none" }}>
+        {([["overview", "Overview"], ["charts", "Cadence & step length"], ["load", "Weight bearing"],
+           ["feet", "Left / right load"], ["deck", "Load on the deck"],
+           ...(copTests.length ? [["cop", "COP test"]] : [])] as [ReportTab, string][]).map(([k, label]) => (
+          <button key={k} className={`prod-tab${tab === k ? " on" : ""}`} onClick={() => setTab(k)}>{label}</button>
+        ))}
+      </div>
+
+      <div className="fit-fill">
+        {tab === "overview" && (
+          <div className="prod-two" style={{ flex: 1, minHeight: 0, alignItems: "stretch" }}>
+            <div className="prod-card prod-score">
+              <div className="prod-eyebrow">Gait quality</div>
+              <div className="n">{score === null ? "—" : score}</div>
+              <div className="prod-progress" style={{ marginTop: 10 }}>
+                <span style={{ width: `${score ?? 0}%`, background: "var(--warn)" }} />
               </div>
-            ))}
-            {!summary?.blocks.length && <div><dt>No steps were recorded.</dt><dd /></div>}
-          </dl>
-        </div>
-      </div>
+              <p className="muted" style={{ fontSize: 12.5, marginBottom: 0 }}>
+                A summary of how much of the walk the engine could measure confidently, not a
+                clinical assessment. The numbers it is built from are alongside.
+              </p>
+            </div>
+            <div className="prod-card" style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
+              <div className="prod-eyebrow">Per condition</div>
+              <FitList items={summary?.blocks ?? []} keyOf={(b) => String(b.condition.id)} gap={6}
+                label="Condition pages"
+                empty={<p className="muted">No steps were recorded.</p>}
+                render={(b) => (
+                  <div className="prod-dl-row">
+                    <span>
+                      {b.condition.speed_kph === null ? "Belt stopped" : `${b.condition.speed_kph} km/h`}
+                      {" "}· {b.steps_accepted} steps
+                    </span>
+                    <span className="mono">{spread(b.cadence_spm, 1)} /min · {spread(b.step_length_m, 2)} m</span>
+                  </div>
+                )} />
+            </div>
+          </div>
+        )}
 
-      <WeightBearingReport summary={summary} meta={meta} />
+        {tab === "charts" && (
+          <div className="prod-two" style={{ flex: 1, minHeight: 0, alignItems: "stretch" }}>
+            <div className="prod-card" style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
+              <div className="prod-eyebrow">Cadence</div>
+              <FitChart yLabel="steps/min" markers={markers}
+                series={[{ name: "per stride", colour: "#4cc2ff", dots: true, points: cadence }]} />
+            </div>
+            <div className="prod-card" style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
+              <div className="prod-eyebrow">Step length</div>
+              <FitChart yLabel="m" markers={markers}
+                series={[{ name: "per step", colour: "#19e5a5", dots: true, points: stepLength }]} />
+            </div>
+          </div>
+        )}
 
-      <div className="prod-card">
-        <div className="prod-eyebrow">Cadence</div>
-        <LineChart yLabel="steps/min" markers={markers}
-          series={[{ name: "per stride", colour: "#4cc2ff", dots: true, points: cadence }]} />
-      </div>
+        {tab === "load" && <WeightBearingReport summary={summary} meta={meta} />}
 
-      <div className="prod-card">
-        <div className="prod-eyebrow">Step length</div>
-        <LineChart yLabel="m" markers={markers}
-          series={[{ name: "per step", colour: "#19e5a5", dots: true, points: stepLength }]} />
-      </div>
+        {tab === "cop" && copTests.length > 0 && (
+          <div style={{ overflow: "auto", minHeight: 0 }}>
+            {copTests.length > 1 && (
+              <div className="cop-parts">
+                {copTests.map((p, i) => (
+                  <button key={p.id} className={`prod-chip${i === copPart ? " on" : ""}`} onClick={() => setCopPart(i)}>
+                    Test {p.test}{p.part > 1 ? `.${p.part}` : ""} · {p.speed_kph ?? "—"} km/h
+                    {p.status === "too_short" ? " · too short" : ""}
+                  </button>
+                ))}
+              </div>
+            )}
+            <CopResult part={copTests[Math.min(copPart, copTests.length - 1)]} file={file} />
+          </div>
+        )}
 
-      <FeetCard report={report} />
+        {tab === "feet" && (
+          <FeetCard report={report} />
+        )}
 
-      <div className="prod-card">
-        <div className="prod-eyebrow">Load on the deck</div>
-        <LineChart yLabel="kg" markers={markers} height={240} series={[
-          { name: "total", colour: "#e8f0f7", points: zip(trace.time_s, trace.total_kg) },
-          { name: "TL", colour: CELL_COLOURS[0], points: zip(trace.time_s, trace.tl_kg) },
-          { name: "TR", colour: CELL_COLOURS[1], points: zip(trace.time_s, trace.tr_kg) },
-          { name: "BR", colour: CELL_COLOURS[2], points: zip(trace.time_s, trace.br_kg) },
-          { name: "BL", colour: CELL_COLOURS[3], points: zip(trace.time_s, trace.bl_kg) },
-        ]} />
+        {tab === "deck" && (
+          <div className="prod-card" style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+            <div className="prod-eyebrow">Load on the deck</div>
+            <FitChart yLabel="kg" markers={markers} series={[
+              { name: "total", colour: "#e8f0f7", points: zip(trace.time_s, trace.total_kg) },
+              { name: "TL", colour: CELL_COLOURS[0], points: zip(trace.time_s, trace.tl_kg) },
+              { name: "TR", colour: CELL_COLOURS[1], points: zip(trace.time_s, trace.tr_kg) },
+              { name: "BR", colour: CELL_COLOURS[2], points: zip(trace.time_s, trace.br_kg) },
+              { name: "BL", colour: CELL_COLOURS[3], points: zip(trace.time_s, trace.bl_kg) },
+            ]} />
+          </div>
+        )}
       </div>
     </div>
   );
@@ -128,7 +173,7 @@ export function ReportScreen({ id, onDone }: { id: string; onDone: () => void })
 
 function Tile({ label, value, tone = "" }: { label: string; value: string; tone?: string }) {
   return (
-    <div className="prod-tile">
+    <div className="prod-stat">
       <div className="n" style={tone === "warn" ? { color: "var(--warn)" } : undefined}>{value}</div>
       <div className="l">{label}</div>
     </div>
@@ -169,7 +214,7 @@ function localTime(iso: string | null): string {
  */
 function FeetCard({ report }: { report: SessionReport }) {
   const feet = report.feet;
-  if (!feet || feet.t.length < 2) return null;
+  if (!feet || feet.t.length < 2) return <p className="muted">No left/right load was recorded.</p>;
 
   const points = feet.t.map((t, i) => ({ t, left: feet.left[i], right: feet.right[i] }));
   const resolved = points.filter((p) => p.left !== null);
@@ -185,9 +230,9 @@ function FeetCard({ report }: { report: SessionReport }) {
   const asym = pl + pr > 0 ? (200 * Math.abs(pl - pr)) / (pl + pr) : 0;
 
   return (
-    <div className="prod-card">
+    <div className="prod-card" style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
       <div className="prod-eyebrow">Left / right load</div>
-      <FootForceChart points={points} bodyWeightKg={bw} height={260} showAll />
+      <FeetChart points={points} bodyWeightKg={bw} />
       <div style={{ display: "flex", gap: 26, marginTop: 14, flexWrap: "wrap" }}>
         <Figure label="Peak, left" value={`${pl.toFixed(1)} kg`} />
         <Figure label="Peak, right" value={`${pr.toFixed(1)} kg`} />
@@ -201,11 +246,37 @@ function FeetCard({ report }: { report: SessionReport }) {
   );
 }
 
+/** The feet chart, as tall as the card has room for. */
+function FeetChart({ points, bodyWeightKg }: { points: Parameters<typeof FootForceChart>[0]["points"]; bodyWeightKg: number }) {
+  const [ref, box] = useBoxSize<HTMLDivElement>();
+  return (
+    <div ref={ref} style={{ flex: 1, minHeight: 160, overflow: "hidden" }}>
+      <FootForceChart points={points} bodyWeightKg={bodyWeightKg} height={Math.max(160, box.h - 8)} showAll />
+    </div>
+  );
+}
+
 function Figure({ label, value }: { label: string; value: string }) {
   return (
     <div>
       <div style={{ fontSize: 20, fontWeight: 700 }}>{value}</div>
       <div className="muted" style={{ fontSize: 12 }}>{label}</div>
+    </div>
+  );
+}
+
+/** Calories, belt distance, pace, and pain and effort across the session. */
+function OperationTiles({ op }: { op: NonNullable<SessionReport["summary"]>["operation"] & object }) {
+  const pace = op.average_speed_kph && op.average_speed_kph >= 0.5 ? 60 / op.average_speed_kph : null;
+  const pain = op.pain_start === null ? "—"
+    : `${op.pain_start} → ${op.pain_peak} → ${op.pain_end}`;
+  return (
+    <div className="prod-summary" style={{ marginTop: 10 }}>
+      <Tile label="Calories" value={`≈ ${fmtNum(op.kcal, 0)} kcal`} />
+      <Tile label="Belt distance" value={`${fmtNum(op.belt_distance_m, 0)} m`} />
+      <Tile label="Average pace" value={pace === null ? "—" : `${mmss(pace * 60)} /km`} />
+      <Tile label="Pain start → peak → end" value={pain} tone={op.pain_peak !== null && op.pain_peak >= 7 ? "warn" : ""} />
+      <Tile label="Peak effort" value={op.effort_peak === null ? "—" : `${op.effort_peak} / 10`} />
     </div>
   );
 }

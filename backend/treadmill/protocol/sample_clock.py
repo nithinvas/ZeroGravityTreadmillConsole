@@ -19,8 +19,11 @@ from __future__ import annotations
 
 
 class SampleClock:
-    #: Weight of each new observation in the mean sample period, once warmed up.
-    PERIOD_SMOOTHING = 0.05
+    #: How many samples the period is averaged over, once warmed up -- about two
+    #: seconds. The forgetting is per sample, not per interval: forgetting 5% per
+    #: three-sample read is a memory of sixty samples, and on the rig USB jitter
+    #: swung the period from 858 to 1121 us against a true 1031.
+    PERIOD_WINDOW_SAMPLES = 2_000
     #: Fraction of the arrival-time error corrected per transfer.
     CLOCK_CORRECTION = 0.1
     #: An inter-arrival gap this many times the mean period is a stall, not jitter.
@@ -42,6 +45,15 @@ class SampleClock:
         """Forgets all history. Call when a new segment starts."""
         self._clock: float | None = None
         self._last_arrival: int | None = None
+        #: Where the interval being measured began, and the samples in it so far.
+        self._interval_start: int | None = None
+        self._interval_samples = 0
+        #: Exponentially forgotten totals of time and samples: the mean period is
+        #: their ratio, not an average of per-interval ratios. Reads that carry
+        #: one packet or two make each interval's own ratio lumpy, and averaging
+        #: those ran 7% slow on the link simulator.
+        self._sum_us = 0.0
+        self._sum_samples = 0.0
         self._mean = self._nominal
         self._observations = 0
         self._rejected_in_a_row = 0
@@ -84,28 +96,63 @@ class SampleClock:
         return [round(begin + step * (i + 1)) for i in range(samples)]
 
     def _learn_period(self, samples: int, arrival_us: int) -> None:
-        previous = self._last_arrival
-        self._last_arrival = arrival_us
-        if previous is None:
+        """Learns the period from whole intervals between distinct arrival times.
+
+        One read of the link layer can hand over several payloads at once, all
+        stamped with the same arrival time. Each is not a period of zero: they
+        belong to the interval that ended when they arrived, so their samples
+        are summed, and the interval is only measured once a later arrival
+        closes it.
+        """
+        last = self._last_arrival
+        if last is not None and arrival_us <= last:
+            self._interval_samples += samples       # same read, same interval
             return
-        observed = (arrival_us - previous) / samples
+        start, counted = self._interval_start, self._interval_samples
+        self._interval_start = last
+        self._last_arrival = arrival_us
+        self._interval_samples = samples
+        if start is None or last is None or counted <= 0:
+            return
+        self._observe(last - start, counted)
+
+    def _observe(self, elapsed_us: float, samples: int) -> None:
+        observed = elapsed_us / samples
         mean = self._mean
         warmed_up = self._observations >= self.WARMUP_OBSERVATIONS
         is_stall = observed > mean * self.STALL_FACTOR
 
         if warmed_up and is_stall:
-            # A stall is not a sample period, so it stays out of the average -- unless
-            # it keeps happening, which means the stream has genuinely slowed.
+            # Long intervals that keep coming mean the stream has genuinely
+            # slowed: start learning again from the new rate.
             self._rejected_in_a_row += 1
             if self._rejected_in_a_row >= self.MAX_REJECTIONS_IN_A_ROW:
                 self._observations = 0
+                self._sum_us, self._sum_samples = elapsed_us, float(samples)
                 self._mean = observed
                 self._rejected_in_a_row = 0
-            return
-
-        self._rejected_in_a_row = 0
+                return
+            # A real stall -- a replug, the board stopping -- has no samples in
+            # it worth the name, so it stays out. A delivery pause of a few
+            # milliseconds does not: its samples arrive in the reads after it,
+            # and those are counted, so its time must be too. Leaving it out
+            # read the rig's period 9% low and turned the error into "dropped
+            # samples" several times a second.
+            if elapsed_us > self.SNAP_THRESHOLD_US:
+                return
+        else:
+            self._rejected_in_a_row = 0
         # Early observations outweigh the nominal seed: a running mean at first,
         # settling into exponential smoothing.
         self._observations += 1
-        weight = max(self.PERIOD_SMOOTHING, 1.0 / self._observations)
-        self._mean = mean + (observed - mean) * weight
+        # A plain running total at first, which outweighs the nominal seed,
+        # settling into forgetting at a steady rate per sample.
+        if self._observations == 1:
+            keep = 0.0
+        elif self._sum_samples < self.PERIOD_WINDOW_SAMPLES:
+            keep = 1.0
+        else:
+            keep = max(0.0, 1.0 - samples / self.PERIOD_WINDOW_SAMPLES)
+        self._sum_us = self._sum_us * keep + elapsed_us
+        self._sum_samples = self._sum_samples * keep + samples
+        self._mean = self._sum_us / self._sum_samples

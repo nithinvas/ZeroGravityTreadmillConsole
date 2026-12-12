@@ -47,11 +47,13 @@ detects that and declines rather than producing a confident fiction -- see
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Sequence
+from typing import Any
 
-# Deck geometry, metres. Measured on the unit.
+# Deck load-cell spacing, metres, centre to centre. The defaults only: the
+# machine's own values are set in Settings (treadmill.deck) and passed in.
 DECK_LENGTH_M = 0.78
 DECK_WIDTH_M = 0.46
 
@@ -245,6 +247,8 @@ def decompose(
     cells: Sequence[Sequence[float]],
     *,
     smoothing: int | None = None,
+    deck_length_m: float = DECK_LENGTH_M,
+    deck_width_m: float = DECK_WIDTH_M,
 ) -> Decomposition:
     """Split a deck trace into per-foot curves.
 
@@ -286,8 +290,8 @@ def decompose(
             copy_.append(None)
             continue
         f = total[i]
-        copx.append((DECK_WIDTH_M / 2) * ((tr[i] + br[i]) - (tl[i] + bl[i])) / f)
-        copy_.append((DECK_LENGTH_M / 2) * ((tl[i] + tr[i]) - (bl[i] + br[i])) / f)
+        copx.append((deck_width_m / 2) * ((tr[i] + br[i]) - (tl[i] + bl[i])) / f)
+        copy_.append((deck_length_m / 2) * ((tl[i] + tr[i]) - (bl[i] + br[i])) / f)
 
     seen = [v for v in copx if v is not None]
     centres = _two_centres(seen)
@@ -494,10 +498,12 @@ class StreamingDecomposer:
     RESOLVE_INTERVAL_S = 0.05
 
     def __init__(self, window_s: float = 4.0, settle_s: float = 0.5,
-                 smoothing: int | None = None) -> None:
+                 smoothing: int | None = None, deck_length_m: float = DECK_LENGTH_M,
+                 deck_width_m: float = DECK_WIDTH_M) -> None:
         self.window_s = window_s
         self.settle_s = settle_s
         self.smoothing = smoothing
+        self.deck = {"deck_length_m": deck_length_m, "deck_width_m": deck_width_m}
         self._next_resolve = -math.inf
         self._t: list[float] = []
         self._cells: list[Sequence[float]] = []
@@ -520,7 +526,7 @@ class StreamingDecomposer:
             return []
         self._next_resolve = t + self.RESOLVE_INTERVAL_S
 
-        result = decompose(self._t, self._cells, smoothing=self.smoothing)
+        result = decompose(self._t, self._cells, smoothing=self.smoothing, **self.deck)
         self.body_weight_kg = result.body_weight_kg
         self.quality = result.quality
         self.reason = result.reason
@@ -531,7 +537,7 @@ class StreamingDecomposer:
         """Release the tail once the walk is over. Used when replaying a trace."""
         if len(self._t) < 16:
             return []
-        result = decompose(self._t, self._cells, smoothing=self.smoothing)
+        result = decompose(self._t, self._cells, smoothing=self.smoothing, **self.deck)
         self.body_weight_kg = result.body_weight_kg
         self.quality = result.quality
         self.reason = result.reason
@@ -549,15 +555,21 @@ def decompose_trace(
     cells: Sequence[Sequence[float]],
     *,
     smoothing: int | None = None,
+    deck_length_m: float = DECK_LENGTH_M,
+    deck_width_m: float = DECK_WIDTH_M,
 ) -> Decomposition:
     """Decompose a stored session, exactly as the live screen did.
+
+    Pass the deck the session was recorded with (session.json "deck"):
+    replaying with a different corner spacing would not reproduce the screen.
 
     The report does not re-run the whole trace in one go. It replays it through
     the same sliding window the live screen used, so the curve in the record is
     the curve the therapist watched -- identical, not merely similar. A report
     that quietly disagrees with what was on the screen is worse than no report.
     """
-    live = StreamingDecomposer(smoothing=smoothing)
+    live = StreamingDecomposer(smoothing=smoothing, deck_length_m=deck_length_m,
+                               deck_width_m=deck_width_m)
     out: list[FootSample] = []
     for ti, c in zip(t, cells):
         out.extend(live.push(ti, c))

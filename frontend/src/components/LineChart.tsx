@@ -31,9 +31,29 @@ export function LineChart({ series, yLabel, xLabel = "time (s)", markers = [], h
   y1 += pad;
   const x = (v: number) => left + ((v - x0) / (x1 - x0)) * (width - left - 12);
   const y = (v: number) => 10 + (1 - (v - y0) / (y1 - y0)) * (height - bottom - 10);
-  const ticks = Array.from({ length: 5 }, (_, i) => y0 + ((y1 - y0) * i) / 4);
-  const xticks = Array.from({ length: 6 }, (_, i) => x0 + ((x1 - x0) * i) / 5);
-  const digits = y1 - y0 < 2 ? 2 : y1 - y0 < 20 ? 1 : 0;
+  // Enough decimals to tell neighbouring ticks apart, then drop any label that
+  // still repeats. A three-second session was printing "5 6 6 7 7 8" along the
+  // bottom, and a flat cadence trace printed the same number five times up the
+  // side: evenly spaced ticks say nothing once rounding has collapsed them.
+  const decimalsFor = (span: number, count: number) => {
+    const step = span / count;
+    if (step >= 1) return 0;
+    if (step >= 0.1) return 1;
+    return step >= 0.01 ? 2 : 3;
+  };
+  const distinct = (values: number[], digits: number) => {
+    const seen = new Set<string>();
+    return values.filter((v) => {
+      const label = v.toFixed(digits);
+      if (seen.has(label)) return false;
+      seen.add(label);
+      return true;
+    });
+  };
+  const digits = Math.max(decimalsFor(y1 - y0, 4), y1 - y0 < 2 ? 2 : y1 - y0 < 20 ? 1 : 0);
+  const xdigits = decimalsFor(x1 - x0, 5);
+  const ticks = distinct(Array.from({ length: 5 }, (_, i) => y0 + ((y1 - y0) * i) / 4), digits);
+  const xticks = distinct(Array.from({ length: 6 }, (_, i) => x0 + ((x1 - x0) * i) / 5), xdigits);
 
   return (
     <div className="line-chart">
@@ -50,7 +70,7 @@ export function LineChart({ series, yLabel, xLabel = "time (s)", markers = [], h
           </g>
         ))}
         {xticks.map((t) => (
-          <text key={t} x={x(t)} y={height - 14} textAnchor="middle">{Math.round(t)}</text>
+          <text key={t} x={x(t)} y={height - 14} textAnchor="middle">{t.toFixed(xdigits)}</text>
         ))}
         {markers.map((m) => (
           <g key={`${m.x}-${m.label}`}>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Snapshot } from "../types";
+import { TreadmillChip } from "./treadmill";
 
 /** Shared furniture for the production console. */
 
@@ -25,12 +26,16 @@ export function subsystems(s: Snapshot) {
       ? (s.treadmill.has_control ? "ok" : "warn")
       : "warn";
   const height = !s.height.available ? "off" : s.height.homed ? "ok" : "warn";
+  // "off" is not a failure: it is hardware this machine does not have. The
+  // console asks what is fitted rather than assuming, so a machine that gains
+  // the balloon hardware lights these up without a change here.
+  const bws = s.capabilities.body_weight_support ? "warn" : "off";
   return [
     { name: "Load Cells", state: usb },
     { name: "Treadmill", state: treadmill },
     { name: "Linear Actuator", state: height },
-    { name: "Air Pump", state: "off" },
-    { name: "Pressure Sensor", state: "off" },
+    { name: "Air Pump", state: bws },
+    { name: "Pressure Sensor", state: bws },
     { name: "E-Stop", state: "off" },
   ];
 }
@@ -67,6 +72,7 @@ export function TopBar({ snapshot, right }: { snapshot: Snapshot | null; right?:
             </span>
           </div>
         )}
+        {snapshot && <TreadmillChip treadmill={snapshot.treadmill} />}
         {right}
         <div className="prod-clock">
           <div className="time">{now.toLocaleTimeString(undefined, { hour12: false })}</div>
@@ -151,8 +157,10 @@ export function TapNumber({ label, value, unit = "", placeholder = "—", allowD
   );
 }
 
-export function Steps({ current }: { current: number }) {
-  const names = ["Patient", "Safety", "Weight", "Balloon", "Offload", "Verify", "Setup", "Session"];
+/** The phases after the wizard, always shown so the therapist can see what is coming. */
+export const TAIL_STEPS = ["Setup", "Session"];
+
+export function Steps({ current, names }: { current: number; names: string[] }) {
   return (
     <div className="prod-steps">
       {names.map((n, i) => {
@@ -187,6 +195,23 @@ export interface Readiness {
  * Ordered worst first -- a therapist should be told the thing that stops them,
  * not the first thing the console happens to notice.
  */
+/**
+ * Warnings about the link's throughput: readings the board dropped, short
+ * transfers, a queue that overflowed, a rate that does not match. They matter
+ * to whoever is diagnosing the rig and they are all on the Service screen, but
+ * a therapist can do nothing about them -- and on the rig "2 pressure readings
+ * were dropped" sat in the bar all day, over the buttons, for a counter that
+ * never resets. The bar is for what stops or spoils a session.
+ */
+const DIAGNOSTIC_CODES = new Set([
+  "pressure_gaps",
+  "device_gaps",
+  "short_transfers",
+  "queue_overflow",
+  "rate_mismatch",
+  "unrecognised_payloads",
+]);
+
 export function readiness(s: Snapshot | null): Readiness | null {
   if (s === null) {
     return { severity: "warn", what: "Connecting to the console…" };
@@ -205,6 +230,14 @@ export function readiness(s: Snapshot | null): Readiness | null {
       todo: "Every weight comes from it. A technician must set one before a session.",
     };
   }
+  const mute = s.warnings.find((w) => w.code === "no_samples");
+  if (mute) {
+    return {
+      severity: "bad",
+      what: "The board is connected but sending nothing readable",
+      todo: mute.message,
+    };
+  }
   const cell = s.warnings.find((w) => w.code === "cell_not_responding");
   if (cell) {
     return {
@@ -213,9 +246,10 @@ export function readiness(s: Snapshot | null): Readiness | null {
       todo: cell.message,
     };
   }
-  const first = s.warnings[0];
+  const shown = s.warnings.filter((w) => !DIAGNOSTIC_CODES.has(w.code));
+  const first = shown[0];
   if (first) {
-    const more = s.warnings.length - 1;
+    const more = shown.length - 1;
     return {
       severity: "warn",
       what: first.message,

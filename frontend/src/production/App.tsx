@@ -1,15 +1,19 @@
 import { useCallback, useState } from "react";
 import EngineeringConsole from "../App";
 import { postJson } from "../api";
+import { VirtualKeyboard, isTouchDevice } from "../components/VirtualKeyboard";
 import type { Snapshot } from "../types";
 import { useSocket } from "../useSocket";
+import { ArchiveScreen } from "./ArchiveScreen";
+import { AssessmentsScreen, type CancelledTest, type SessionKind } from "./assessments";
 import { HomeScreen, type Patient } from "./HomeScreen";
-import { LockScreen, type Staff } from "./LockScreen";
+import { LandingScreen, type Destination } from "./LandingScreen";
+import { PatientsScreen } from "./PatientsScreen";
 import { PatientScreen } from "./PatientScreen";
 import { SessionDetail } from "./SessionDetail";
 import { ReportScreen } from "./ReportScreen";
 import { SessionScreen } from "./SessionScreen";
-import { StaffScreen } from "./StaffScreen";
+import { SettingsPinScreen } from "./SettingsPin";
 import { TopBar, subsystems } from "./parts";
 import { Wizard, type WizardResult } from "./Wizard";
 import "./theme.css";
@@ -17,32 +21,44 @@ import "./theme.css";
 /**
  * The production console.
  *
- * One screen at a time, in the order a session actually happens: sign in, pick
- * or register a patient, work through the checks, walk, read the report. The
- * engineering console we built first is still here behind a technician-only
- * door — it is how the machine gets calibrated and diagnosed, and it stays the
- * fallback while this is new.
+ * One screen at a time, in the order a session actually happens: pick a way in,
+ * work through the checks, walk, read the report. The engineering console we
+ * built first is still here behind the settings PIN — it is how the machine
+ * gets calibrated and diagnosed.
+ *
+ * Nobody signs in. There are two ways to walk, and they differ in exactly one
+ * thing: what survives the session. New Session keeps a patient record and its
+ * history; the quick START keeps a name and a session and nothing else. Both
+ * run the same safety checklist before the belt can move.
  */
 
 type Screen =
-  | { at: "lock" }
+  | { at: "landing" }
+  /** The settings PIN, on the way into the service console. */
+  | { at: "settings-pin" }
   | { at: "home" }
+  /** Sessions run with the quick START, reached from Patients. */
+  | { at: "quick-sessions" }
+  | { at: "assessments"; cancelled?: CancelledTest }
+  | { at: "patients" }
+  /** The quick path: a name, the same checks, no record. */
+  | { at: "quick" }
   | { at: "patient"; id: string }
   | { at: "session-detail"; id: string; from: string }
-  | { at: "wizard"; patient: Patient | null }
-  | { at: "session"; bws: number }
+  | { at: "wizard"; patient: Patient | null; kind?: SessionKind }
+  | { at: "session" }
   | { at: "report"; id: string }
-  | { at: "staff" }
   | { at: "service" };
 
 export default function ProductionApp() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [staff, setStaff] = useState<Staff | null>(null);
-  const [screen, setScreen] = useState<Screen>({ at: "lock" });
+  const [screen, setScreen] = useState<Screen>({ at: "landing" });
+  /** The session just cancelled: a late live update still carrying it is not resumed. */
+  const [cancelledId, setCancelledId] = useState<string | null>(null);
   const onMessage = useCallback((s: Snapshot) => setSnapshot(s), []);
   const socket = useSocket<Snapshot>("/ws/live", onMessage);
 
-  // Stopping the belt must work from anywhere, including the lock screen.
+  // Stopping the belt must work from anywhere, including the PIN screen.
   const stopBelt = () => void postJson("/api/treadmill/stop").catch(() => undefined);
 
   // A session already running when the screen loads — after a reload, or a
@@ -55,10 +71,13 @@ export default function ProductionApp() {
   // screen, and then — once the snapshot caught up — onto "No session is
   // running" with a single button back to the home screen. The report was
   // generated, stored and then never shown.
-  const resumable = !["session", "service", "staff", "session-detail", "report"]
+  const resumable = !["session", "service", "settings-pin", "session-detail", "report"]
     .includes(screen.at);
-  if (snapshot?.session && resumable && staff) {
-    setScreen({ at: "session", bws: 0 });
+  // Cancelling a test is faster than the next live update, which can still
+  // carry the session just cancelled: that one is not picked up again.
+  const justCancelled = !!snapshot?.session && snapshot.session.id === cancelledId;
+  if (snapshot?.session && resumable && !justCancelled) {
+    setScreen({ at: "session" });
   }
 
   if (screen.at === "service") {
@@ -96,7 +115,7 @@ export default function ProductionApp() {
           <button style={{
             marginLeft: "auto", background: "#19e5a5", border: "none", color: "#062018",
             borderRadius: 8, padding: "8px 16px", fontWeight: 700, cursor: "pointer",
-          }} onClick={() => setScreen({ at: "home" })}>
+          }} onClick={() => setScreen({ at: "landing" })}>
             ← Back to the console
           </button>
         </div>
@@ -105,25 +124,32 @@ export default function ProductionApp() {
     );
   }
 
-  const technicianTools = staff?.role === "technician" && screen.at !== "session" ? (
-    <>
-      <button className="prod-btn ghost" onClick={() => setScreen({ at: "staff" })}>Staff</button>
-      <button className="prod-btn ghost" onClick={() => setScreen({ at: "service" })}>Service</button>
-    </>
-  ) : null;
+  /**
+   * Where a tile goes. Only Settings asks for anything: its PIN. Sessions,
+   * assessments and the patient records are open to whoever is at the machine.
+   */
+  const goTo = (where: Destination) => {
+    if (where === "patients") return setScreen({ at: "patients" });
+    if (where === "new-session") return setScreen({ at: "home" });
+    if (where === "assessments") return setScreen({ at: "assessments" });
+    return setScreen({ at: "settings-pin" });
+  };
 
   return (
     <div className="prod">
       <TopBar snapshot={snapshot} right={
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-          {technicianTools}
-          {staff && screen.at !== "session" && (
-            <button className="prod-btn ghost" onClick={() => { setStaff(null); setScreen({ at: "lock" }); }}>
-              {staff.name} · Sign out
+          {!["landing", "session", "wizard", "quick"].includes(screen.at) && (
+            <button className="prod-btn ghost" onClick={() => setScreen({ at: "landing" })}>
+              ⌂ Home
             </button>
           )}
         </div>
       } />
+
+      {/* The kiosk has no desktop and so no system keyboard. Patient names are
+          typed here or nowhere. */}
+      <VirtualKeyboard enabled={isTouchDevice()} />
 
       <div className="prod-body">
         {socket !== "open" && (
@@ -132,10 +158,53 @@ export default function ProductionApp() {
           </div>
         )}
 
-        {screen.at === "lock" && (
-          <LockScreen
-            onSignedIn={(who) => { setStaff(who); setScreen({ at: "home" }); }}
+        {screen.at === "landing" && (
+          <LandingScreen
+            snapshot={snapshot}
+            onGo={goTo}
+            onQuickStart={() => setScreen({ at: "quick" })}
             onStopEverything={stopBelt}
+          />
+        )}
+
+        {screen.at === "settings-pin" && (
+          <SettingsPinScreen
+            onUnlocked={() => setScreen({ at: "service" })}
+            onCancel={() => setScreen({ at: "landing" })}
+            onStopEverything={stopBelt}
+          />
+        )}
+
+        {screen.at === "patients" && (
+          <PatientsScreen
+            onOpen={(p) => setScreen({ at: "patient", id: p.id })}
+            onBack={() => setScreen({ at: "landing" })}
+            onQuickSessions={() => setScreen({ at: "quick-sessions" })}
+          />
+        )}
+
+        {screen.at === "quick-sessions" && (
+          <ArchiveScreen
+            onOpen={(id) => setScreen({ at: "session-detail", id, from: "" })}
+            onBack={() => setScreen({ at: "patients" })}
+          />
+        )}
+
+        {screen.at === "assessments" && (
+          <AssessmentsScreen
+            cancelled={screen.cancelled ?? null}
+            onRun={(kind, patient) => setScreen({ at: "wizard", patient, kind })}
+            onBack={() => setScreen({ at: "landing" })}
+          />
+        )}
+
+        {screen.at === "quick" && snapshot && (
+          <Wizard
+            snapshot={snapshot}
+            patient={null}
+            quick
+            onCancel={() => setScreen({ at: "landing" })}
+            onStart={(r) => startSession(r, setScreen)}
           />
         )}
 
@@ -143,8 +212,6 @@ export default function ProductionApp() {
           <HomeScreen
             onNewPatient={() => setScreen({ at: "wizard", patient: null })}
             onPickPatient={(p) => setScreen({ at: "patient", id: p.id })}
-            onManageStaff={staff?.role === "technician" ? () => setScreen({ at: "staff" }) : undefined}
-            onService={staff?.role === "technician" ? () => setScreen({ at: "service" }) : undefined}
           />
         )}
 
@@ -153,21 +220,26 @@ export default function ProductionApp() {
             patientId={screen.id}
             onStart={(p) => setScreen({ at: "wizard", patient: p })}
             onOpenSession={(id) => setScreen({ at: "session-detail", id, from: screen.id })}
-            onBack={() => setScreen({ at: "home" })}
+            onBack={() => setScreen({ at: "patients" })}
           />
         )}
 
         {screen.at === "session-detail" && (
-          <SessionDetail id={screen.id} onBack={() => setScreen({ at: "patient", id: screen.from })} />
+          <SessionDetail
+            id={screen.id}
+            onBack={() => setScreen(screen.from ? { at: "patient", id: screen.from }
+                                                : { at: "quick-sessions" })}
+          />
         )}
 
-        {screen.at === "wizard" && snapshot && staff && (
+        {screen.at === "wizard" && snapshot && (
           <Wizard
             snapshot={snapshot}
-            staff={staff}
             patient={screen.patient}
-            onCancel={() => setScreen({ at: "home" })}
-            onStart={(r) => void startSession(r, setScreen)}
+            kind={screen.kind}
+            onCancel={() => setScreen(screen.kind && screen.kind !== "therapy"
+              ? { at: "assessments" } : { at: "home" })}
+            onStart={(r) => startSession(r, setScreen)}
           />
         )}
 
@@ -175,24 +247,25 @@ export default function ProductionApp() {
           <SessionScreen
             snapshot={snapshot}
             session={snapshot.session}
-            bwsPercent={screen.bws}
             onFinished={(id) => setScreen({ at: "report", id })}
+            onCancelled={(d) => {
+              setCancelledId(snapshot.session?.id ?? null);
+              setScreen({ at: "assessments", cancelled: { sessionId: snapshot.session?.id ?? "",
+                kind: d.kind ?? "", patientId: d.patient_id, patientName: d.patient_name || d.patient_id } });
+            }}
           />
         )}
 
         {screen.at === "session" && !snapshot?.session && (
           <div className="prod-empty">
             No session is running.{" "}
-            <button className="prod-btn" onClick={() => setScreen({ at: "home" })}>Back to home</button>
+            <button className="prod-btn" onClick={() => setScreen({ at: "landing" })}>Back to home</button>
           </div>
         )}
 
-        {screen.at === "staff" && staff && (
-          <StaffScreen me={staff} onDone={() => setScreen({ at: "home" })} />
-        )}
-
         {screen.at === "report" && (
-          <ReportScreen id={screen.id} onDone={() => setScreen({ at: "home" })} />
+          <ReportScreen id={screen.id}
+            onDone={() => setScreen({ at: "landing" })} />
         )}
       </div>
     </div>
@@ -201,16 +274,23 @@ export default function ProductionApp() {
 
 async function startSession(r: WizardResult, setScreen: (s: Screen) => void) {
   await postJson("/api/sessions", {
-    patient_name: r.patient.name,
-    patient_id: r.patient.id,
-    issue: r.patient.diagnosis,
+    // A quick session has a name and no record behind it, so patient_id is
+    // empty — which is also how the archive tells the two apart.
+    patient_name: r.patientName || r.patient?.name || "",
+    patient_id: r.patient?.id ?? "",
+    issue: r.patient?.diagnosis ?? "",
     tester: "",
-    body_weight_kg: r.patient.weight_kg,
+    body_weight_kg: r.bodyWeightKg,
     bws_percent: r.bwsPercent || null,
     weight_bearing_limit_kg: r.weightBearingLimitKg,
-    // Started without belt control when no treadmill is connected: the load
-    // cells and gait still record, which is most of the value.
-    without_treadmill: true,
+    planned_duration_s: r.plan?.durationMin ? r.plan.durationMin * 60 : null,
+    start_speed_kph: r.plan?.startSpeedKph ?? null,
+    start_incline_percent: r.plan?.startInclinePct || null,
+    baseline_pain: r.plan?.baselinePain ?? null,
+    // Only when chosen on the last step. The console refuses a session with
+    // no belt control otherwise, and the wizard shows why.
+    without_treadmill: r.withoutBelt ?? false,
+    kind: r.kind ?? "therapy",
   });
-  setScreen({ at: "session", bws: r.bwsPercent });
+  setScreen({ at: "session" });
 }

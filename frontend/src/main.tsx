@@ -1,6 +1,6 @@
 // The production console is what the clinic sees. The engineering console we
-// built first lives inside it, behind a technician sign-in: it is how the
-// machine is calibrated and diagnosed, and it stays the fallback.
+// built first lives inside it, behind the settings PIN: it is how the machine
+// is calibrated and diagnosed, and it stays the fallback.
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./production/App";

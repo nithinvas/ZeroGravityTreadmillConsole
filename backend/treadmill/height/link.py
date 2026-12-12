@@ -10,10 +10,11 @@ import asyncio
 import time
 from typing import Any, Protocol
 
+from treadmill.device.base import DeviceUnavailable
 from treadmill.height import protocol
 
 
-class HeightUnavailable(Exception):
+class HeightUnavailable(DeviceUnavailable):
     """There is no board to send to — unplugged, or not streaming yet."""
 
 
