@@ -38,6 +38,8 @@ from treadmill.sessions.manager import SessionDetails
 log = get_logger("api")
 
 LIVE_INTERVAL_S = 0.2
+#: A game steers on this: 20 updates a second.
+GAME_INTERVAL_S = 0.05
 LEVELS = {"debug": 10, "info": 20, "warning": 30, "error": 40}
 
 
@@ -113,8 +115,25 @@ class SessionStart(BaseModel):
     start_speed_kph: float | None = Field(default=None, ge=0, le=25)
     start_incline_percent: float | None = Field(default=None, ge=-30, le=30)
     baseline_pain: int | None = Field(default=None, ge=0, le=10)
-    #: "therapy", or an assessment: "cop-test" or "pace-test".
+    #: "therapy", an assessment ("cop-test", "pace-test"), or "game".
     kind: str = "therapy"
+    #: For a game session.
+    game: str | None = Field(default=None, max_length=40)
+    game_target_right: float = Field(default=0.5, ge=0.2, le=0.8)
+    game_level: int = Field(default=1, ge=1, le=3)
+    game_duration_s: float | None = Field(default=None, ge=30, le=1800)
+
+
+class GameFinish(BaseModel):
+    coins: int = Field(default=0, ge=0, le=100_000)
+    rocks: int = Field(default=0, ge=0, le=100_000)
+    played_s: float | None = Field(default=None, ge=0, le=4 * 3600)
+    #: Per-side figures some games keep (Star reach: stars and times per side).
+    detail: dict[str, float] | None = Field(default=None, max_length=20)
+
+
+class GameReach(BaseModel):
+    side: str = Field(pattern="^(left|right)$")
 
 
 class RatingRequest(BaseModel):
@@ -172,6 +191,12 @@ class SpeedRequest(BaseModel):
 
     kph: float | None = Field(default=None, ge=0, le=25)
     steps: int | None = Field(default=None, ge=-100, le=100)
+
+
+class PaceModeRequest(BaseModel):
+    """The comfortable speed test: the belt follows the walker, or only suggests."""
+
+    auto: bool
 
 
 class InclineRequest(BaseModel):
@@ -413,6 +438,11 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
     async def band() -> dict[str, Any]:
         return console.band_snapshot() | {"log": console.band.recent_log()}
 
+    @app.post("/api/band/spo2")
+    async def band_spo2() -> dict[str, Any]:
+        """The onboarding opened: measure SpO2 first, so the session starts with one."""
+        return {"requested": console.band.request_spo2()}
+
     @app.post("/api/band/connect")
     async def band_connect() -> dict[str, Any]:
         try:
@@ -494,6 +524,7 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
 
     @app.post("/api/treadmill/speed")
     async def treadmill_speed(body: SpeedRequest) -> dict[str, Any]:
+        console.pace_hand_speed()           # a speed by hand pauses automatic pacing
         cap = console.speed_cap_kph()
         if body.steps is not None:
             t = console.treadmill
@@ -813,9 +844,59 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
         except RuntimeError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
 
+    @app.post("/api/sessions/current/game/neutral")
+    async def game_neutral() -> dict[str, Any]:
+        """Takes the next 10 s as the patient's even stance or walk."""
+        try:
+            return console.game_neutral()
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/api/sessions/current/game/reach")
+    async def game_reach(body: GameReach) -> dict[str, Any]:
+        """Star reach: the next 4 s as the patient leaning as far as is comfortable."""
+        try:
+            return console.game_reach(body.side)
+        except (RuntimeError, ValueError) as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/api/sessions/current/game/start")
+    async def game_start() -> dict[str, Any]:
+        try:
+            return console.game_start()
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/api/sessions/current/game/finish")
+    async def game_finish(body: GameFinish) -> dict[str, Any]:
+        """The screen's coins and rocks; the balance figures are worked out here."""
+        try:
+            return console.game_finish(body.coins, body.rocks, body.played_s, body.detail)
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/api/sessions/current/game/score")
+    async def game_score(body: GameFinish) -> dict[str, Any]:
+        """The screen's score so far, kept in case the game is ended from the top bar."""
+        try:
+            return console.game_score(body.coins, body.rocks, body.played_s or 0.0, body.detail)
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.get("/api/patients/{patient_id}/games")
+    async def patient_games(patient_id: str) -> list[dict[str, Any]]:
+        return console.sessions.game_history(patient_id)
+
     @app.get("/api/sessions/current/pace-test")
     async def pace_test_live() -> dict[str, Any] | None:
         return console.pace_test_live()
+
+    @app.post("/api/sessions/current/pace-test/mode")
+    async def pace_test_mode(body: PaceModeRequest) -> dict[str, Any]:
+        try:
+            return console.pace_mode(body.auto)
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
 
     @app.post("/api/sessions/current/pace-test/apply")
     async def pace_test_apply(body: SpeedRequest) -> dict[str, Any]:
@@ -929,6 +1010,17 @@ def create_app(console: Console, ui_dir: Path | None = None) -> FastAPI:
         log_event(get_logger("ui"), level, body.event if body.event.startswith("ui.") else "ui.error",
                   body.message)
         return JSONResponse({"ok": True})
+
+    @app.websocket("/ws/game")
+    async def live_game(ws: WebSocket) -> None:
+        """The game's steering signal: fast enough to steer by, small enough to send often."""
+        await ws.accept()
+        try:
+            while True:
+                await ws.send_json(console.game_input())
+                await asyncio.sleep(GAME_INTERVAL_S)
+        except (WebSocketDisconnect, RuntimeError):
+            return
 
     @app.websocket("/ws/live")
     async def live(ws: WebSocket) -> None:

@@ -112,6 +112,7 @@ export function PatientScreen({ patientId, onStart, onOpenSession, onBack }: {
                   </span>
                   {s.status !== "completed" && <span style={{ color: "var(--danger)" }}>{s.status}</span>}
                   {testName(s.kind) && <span className="prod-tag">{testName(s.kind)}</span>}
+                  {s.kind === "game" && <span className="prod-tag">Game</span>}
                 </span>
                 <span className="pt-meta">
                   {[

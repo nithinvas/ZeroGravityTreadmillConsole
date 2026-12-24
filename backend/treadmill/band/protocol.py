@@ -16,6 +16,13 @@ Two traps found on the way:
   runs*. Outside one the band reports steps and skin temperature, and zeros.
 
 Never send 0x12 (factory reset), or mode 0x99 to a history command (deletes it).
+
+Continuous heart rate (from JCVital's API document, received 23 Dec 2026): in
+exercise mode (0x19, "Walk") the band sends a 0x18 packet with the heart rate
+every second, for as long as the mode runs, while the host sends it a 0x17
+heartbeat every second. JCVital also confirmed: heart rate and SpO2 cannot be
+measured together, and an SpO2 measurement needs at least 60 s. 0x86 turns on
+the band's own wear detection, reported during measurements.
 """
 
 from __future__ import annotations
@@ -31,11 +38,28 @@ NAME_PREFIXES = ("JCV",)
 
 OP_REAL_TIME = 0x09
 OP_BATTERY = 0x13
+OP_EXERCISE_HEARTBEAT = 0x17     # host -> band, every second in exercise mode
+OP_EXERCISE_DATA = 0x18          # band -> host, every second in exercise mode
+OP_EXERCISE = 0x19
 OP_MEASURE = 0x28
+OP_WEAR = 0x86
+#: The band's error reply to an exercise-mode command (e.g. a mode already running).
+OP_EXERCISE_ERROR = 0xA6
+#: Exercise-mode type "Walk".
+WALK = 9
+
+
+class ExerciseAction(IntEnum):
+    START = 1
+    PAUSE = 2
+    RESUME = 3
+    END = 4
+    QUERY = 5
 
 
 class Measurement(IntEnum):
-    """`MeasurementDataType_V8`. An SpO2 measurement reports heart rate as well."""
+    """`MeasurementDataType_V8`. Each gives only its own value: during an SpO2
+    measurement the heart-rate byte repeats the last heart rate, unchanged."""
 
     HEART_RATE = 2
     SPO2 = 3
@@ -53,8 +77,9 @@ def frame(*head: int) -> bytes:
 
 
 def real_time(on: bool) -> bytes:
-    """Real-time data on or off. Each "on" also makes the band send one packet at once."""
-    return frame(OP_REAL_TIME, 1 if on else 0, 0)
+    """Real-time data on or off, with the temperature (the second byte, as in
+    JCVital's own example). Each "on" also makes the band send one packet at once."""
+    return frame(OP_REAL_TIME, 1 if on else 0, 1 if on else 0)
 
 
 def battery() -> bytes:
@@ -65,6 +90,21 @@ def measure(kind: Measurement, seconds: int, start: bool) -> bytes:
     """Starts (or stops) a measurement lasting `seconds`."""
     seconds = max(30, min(int(seconds), 0xFFFF))
     return frame(OP_MEASURE, int(kind), 1 if start else 0, 0, seconds & 0xFF, seconds >> 8)
+
+
+def exercise(action: ExerciseAction, mode: int = WALK) -> bytes:
+    """Starts, pauses, resumes or ends the band's exercise mode."""
+    return frame(OP_EXERCISE, int(action), mode)
+
+
+def exercise_heartbeat() -> bytes:
+    """The host's once-a-second packet in exercise mode. It carries the phone's
+    GPS distance, pace and signal in JCVital's app; a treadmill has none, so zeros."""
+    return frame(OP_EXERCISE_HEARTBEAT)
+
+
+def wear_detection(on: bool) -> bytes:
+    return frame(OP_WEAR, 1 if on else 0)
 
 
 # ---- replies --------------------------------------------------------------
@@ -93,7 +133,44 @@ class MeasurementReply:
     kind: int
 
 
-Reply = RealTime | Battery | MeasurementReply
+@dataclass(frozen=True, slots=True)
+class ExerciseData:
+    """The band's once-a-second packet in exercise mode."""
+    heart_rate_bpm: int | None
+    steps: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ExerciseEnded:
+    """The band left exercise mode by itself (`auto`: it decided the walk was over)."""
+    auto: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ExercisePrompt:
+    """Few steps for 10 (level 1) or 20 (level 2) minutes: the band asks whether to end."""
+    level: int
+
+
+@dataclass(frozen=True, slots=True)
+class ExerciseReply:
+    ok: bool
+
+
+class WearEvent(IntEnum):
+    MEASUREMENT_STARTED = 1     # sent as a measurement starts; assumes "removed"
+    CHANGED = 2                 # worn or removed, during a measurement
+    MOVING = 3                  # movement during a measurement: "keep still"
+
+
+@dataclass(frozen=True, slots=True)
+class WearReply:
+    event: int
+    worn: bool | None
+
+
+Reply = (RealTime | Battery | MeasurementReply | ExerciseData | ExerciseEnded | ExercisePrompt
+         | ExerciseReply | WearReply)
 
 
 def _within(value: float, bounds: tuple[float, float]) -> bool:
@@ -126,7 +203,32 @@ def parse(packet: bytes) -> Reply | None:
         return Battery(min(100, packet[1]))
     if op == OP_MEASURE and len(packet) >= 2:
         return MeasurementReply(packet[1])
+    if op == OP_EXERCISE_DATA and len(packet) >= 2:
+        hr = packet[1]
+        if hr == 0xFF:
+            return ExerciseEnded(auto=len(packet) > 2 and packet[2] == 2)
+        if hr == 0xAA and len(packet) > 2 and packet[2] in (1, 2) and not any(packet[3:15]):
+            return ExercisePrompt(packet[2])
+        steps = int.from_bytes(packet[2:6], "little") if len(packet) >= 6 else None
+        return ExerciseData(heart_rate_bpm=hr if _within(hr, HEART_RATE_RANGE) else None, steps=steps)
+    if op == OP_EXERCISE and len(packet) >= 2:
+        return ExerciseReply(ok=packet[1] == 1)
+    if op == OP_EXERCISE_ERROR:
+        return ExerciseReply(ok=False)
+    if op == OP_WEAR and len(packet) >= 2:
+        event = packet[1]
+        worn = (packet[2] == 1) if event == WearEvent.CHANGED and len(packet) > 2 else None
+        return WearReply(event=event, worn=worn)
     return None
+
+
+def exercise_packet(*, heart_rate_bpm: int = 0, steps: int = 0) -> bytes:
+    """Builds the band's exercise-mode packet. For the simulator and tests."""
+    body = bytearray(20)
+    body[0] = OP_EXERCISE_DATA
+    body[1] = heart_rate_bpm & 0xFF
+    body[2:6] = steps.to_bytes(4, "little")
+    return bytes(body)
 
 
 def real_time_packet(*, steps: int = 0, heart_rate_bpm: int = 0, spo2_percent: int = 0,

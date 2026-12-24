@@ -8,6 +8,8 @@ import { ArchiveScreen } from "./ArchiveScreen";
 import { AssessmentsScreen, type CancelledTest, type SessionKind } from "./assessments";
 import { HomeScreen, type Patient } from "./HomeScreen";
 import { LandingScreen, type Destination } from "./LandingScreen";
+import { GamesScreen } from "./games/GamesScreen";
+import type { GameSettings } from "./games/games";
 import { PatientsScreen } from "./PatientsScreen";
 import { PatientScreen } from "./PatientScreen";
 import { SessionDetail } from "./SessionDetail";
@@ -40,12 +42,13 @@ type Screen =
   /** Sessions run with the quick START, reached from Patients. */
   | { at: "quick-sessions" }
   | { at: "assessments"; cancelled?: CancelledTest }
+  | { at: "games" }
   | { at: "patients" }
   /** The quick path: a name, the same checks, no record. */
   | { at: "quick" }
   | { at: "patient"; id: string }
   | { at: "session-detail"; id: string; from: string }
-  | { at: "wizard"; patient: Patient | null; kind?: SessionKind }
+  | { at: "wizard"; patient: Patient | null; kind?: SessionKind; game?: GameSettings }
   | { at: "session" }
   | { at: "report"; id: string }
   | { at: "service" };
@@ -132,6 +135,7 @@ export default function ProductionApp() {
     if (where === "patients") return setScreen({ at: "patients" });
     if (where === "new-session") return setScreen({ at: "home" });
     if (where === "assessments") return setScreen({ at: "assessments" });
+    if (where === "games") return setScreen({ at: "games" });
     return setScreen({ at: "settings-pin" });
   };
 
@@ -198,14 +202,21 @@ export default function ProductionApp() {
           />
         )}
 
+        {screen.at === "games" && (
+          <GamesScreen
+            onRun={(game, patient) => setScreen({ at: "wizard", patient, kind: "game", game })}
+            onBack={() => setScreen({ at: "landing" })}
+          />
+        )}
+
         {screen.at === "quick" && snapshot && (
-          <Wizard
+          <div className="prod-flow"><Wizard
             snapshot={snapshot}
             patient={null}
             quick
             onCancel={() => setScreen({ at: "landing" })}
             onStart={(r) => startSession(r, setScreen)}
-          />
+          /></div>
         )}
 
         {screen.at === "home" && (
@@ -233,14 +244,15 @@ export default function ProductionApp() {
         )}
 
         {screen.at === "wizard" && snapshot && (
-          <Wizard
+          <div className="prod-flow"><Wizard
             snapshot={snapshot}
             patient={screen.patient}
             kind={screen.kind}
-            onCancel={() => setScreen(screen.kind && screen.kind !== "therapy"
-              ? { at: "assessments" } : { at: "home" })}
+            game={screen.game}
+            onCancel={() => setScreen(screen.kind === "game" ? { at: "games" }
+              : screen.kind && screen.kind !== "therapy" ? { at: "assessments" } : { at: "home" })}
             onStart={(r) => startSession(r, setScreen)}
-          />
+          /></div>
         )}
 
         {screen.at === "session" && snapshot?.session && (
@@ -250,6 +262,9 @@ export default function ProductionApp() {
             onFinished={(id) => setScreen({ at: "report", id })}
             onCancelled={(d) => {
               setCancelledId(snapshot.session?.id ?? null);
+              // A cancelled therapy session goes back to the start; a cancelled test to the tests.
+              if (!d.kind || d.kind === "therapy") { setScreen({ at: "landing" }); return; }
+              if (d.kind === "game") { setScreen({ at: "games" }); return; }
               setScreen({ at: "assessments", cancelled: { sessionId: snapshot.session?.id ?? "",
                 kind: d.kind ?? "", patientId: d.patient_id, patientName: d.patient_name || d.patient_id } });
             }}
@@ -291,6 +306,12 @@ async function startSession(r: WizardResult, setScreen: (s: Screen) => void) {
     // no belt control otherwise, and the wizard shows why.
     without_treadmill: r.withoutBelt ?? false,
     kind: r.kind ?? "therapy",
+    ...(r.game ? {
+      game: r.game.game,
+      game_target_right: r.game.targetRight,
+      game_level: r.game.level,
+      game_duration_s: r.game.durationS,
+    } : {}),
   });
   setScreen({ at: "session" });
 }

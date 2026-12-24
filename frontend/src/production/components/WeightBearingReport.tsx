@@ -15,6 +15,7 @@ export function WeightBearingReport({ summary, meta }: {
   meta: SessionReport["meta"];
 }) {
   const wb = summary?.weight_bearing;
+  const balance = summary?.balance ?? null;
   if (!wb || !wb.session || wb.session.steps === 0) return null;
 
   const s = wb.session;
@@ -37,10 +38,10 @@ export function WeightBearingReport({ summary, meta }: {
                     gap: 18, marginTop: 14 }}>
         {separable ? (
           <>
-            <Figure label="Left leg, typical peak"
+            <Figure label="Peak load · left leg, typical"
               value={s.left_median_kg != null ? `${s.left_median_kg.toFixed(1)} kg` : "—"}
               note={`worst ${s.left_max_kg?.toFixed(1) ?? "—"} kg${asPct(s.left_median_kg)}`} />
-            <Figure label="Right leg, typical peak"
+            <Figure label="Peak load · right leg, typical"
               value={s.right_median_kg != null ? `${s.right_median_kg.toFixed(1)} kg` : "—"}
               note={`worst ${s.right_max_kg?.toFixed(1) ?? "—"} kg${asPct(s.right_median_kg)}`} />
           </>
@@ -48,6 +49,11 @@ export function WeightBearingReport({ summary, meta }: {
           <Figure label="Both legs, worst step"
             value={s.combined_max_kg != null ? `${s.combined_max_kg.toFixed(1)} kg` : "—"}
             note="the legs could not be separated" />
+        )}
+        {balance && (
+          <Figure label="Left / right balance"
+            value={`${100 - Math.round(balance.mean_share_right * 100)} / ${Math.round(balance.mean_share_right * 100)}`}
+            note={`walking, ±${Math.round(balance.sd * 100)} % · ${Math.round(balance.walking_s)} s`} />
         )}
         <Figure label="Steps" value={String(s.steps)} />
         {limit != null && (

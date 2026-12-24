@@ -14,6 +14,11 @@ import type { BandState, Vitals } from "../types";
 
 /** Older than this, a reading is shown with its age. */
 const SHOW_AGE_AFTER_S = 15;
+/**
+ * SpO2 is measured in the onboarding and then every 3 minutes of the session:
+ * its age only matters well past that.
+ */
+const SPO2_SHOW_AGE_AFTER_S = 420;
 
 export type VitalKind = "heart_rate" | "spo2" | "skin_temp";
 
@@ -33,8 +38,16 @@ export function vitalView(v: Vitals | null | undefined, kind: VitalKind): VitalV
   const age = kind === "heart_rate" ? v.heart_rate_age_s : kind === "spo2" ? v.spo2_age_s : v.skin_temp_age_s;
   if (value !== null && value !== undefined) {
     const text = kind === "skin_temp" ? value.toFixed(1) : String(Math.round(value));
-    if (age !== null && age > SHOW_AGE_AFTER_S) {
-      return { value: text, unit: `${UNITS[kind]} · ${Math.round(age)} s ago`, tone: "old" };
+    if (kind === "heart_rate" && v.heart_rate_held) {
+      // The band cannot measure both: heart rate pauses for the minute SpO2
+      // takes. Its last value stands, shown as usual (the saved record keeps
+      // the true times).
+      return { value: text, unit: UNITS[kind], tone: "live" };
+    }
+    const after = kind === "spo2" ? SPO2_SHOW_AGE_AFTER_S : SHOW_AGE_AFTER_S;
+    if (age !== null && age > after) {
+      const ago = age >= 120 ? `${Math.round(age / 60)} min ago` : `${Math.round(age)} s ago`;
+      return { value: text, unit: `${UNITS[kind]} · ${ago}`, tone: "old" };
     }
     return { value: text, unit: UNITS[kind], tone: "live" };
   }
@@ -103,7 +116,7 @@ export function bandStartWarning(b: BandState | undefined):
   }
   if (!b.worn) {
     return { text: "Wrist band not on the patient", canConnect: false,
-      todo: "Put it on snugly: SpO₂ shows within ~10 s, heart rate within ~35 s." };
+      todo: "Put it on snugly: heart rate shows within ~15 s, then heart rate and SpO₂ take turns." };
   }
   return null;
 }

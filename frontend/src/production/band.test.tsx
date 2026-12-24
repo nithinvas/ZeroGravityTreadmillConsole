@@ -17,8 +17,13 @@ const BAND: BandState = {
 
 it("shows a fresh reading plainly and an old one with its age", () => {
   expect(vitalView(VITALS, "heart_rate")).toEqual({ value: "72", unit: "beats/min", tone: "live" });
-  expect(vitalView({ ...VITALS, spo2_age_s: 61 }, "spo2"))
-    .toEqual({ value: "98", unit: "% · 61 s ago", tone: "old" });
+  expect(vitalView({ ...VITALS, heart_rate_age_s: 61 }, "heart_rate"))
+    .toEqual({ value: "72", unit: "beats/min · 61 s ago", tone: "old" });
+  // SpO2 comes from the onboarding, then every 3 minutes: shown plainly until well past that.
+  expect(vitalView({ ...VITALS, spo2_age_s: 380 }, "spo2"))
+    .toEqual({ value: "98", unit: "%", tone: "live" });
+  expect(vitalView({ ...VITALS, spo2_age_s: 480 }, "spo2"))
+    .toEqual({ value: "98", unit: "% · 8 min ago", tone: "old" });
   expect(vitalView(VITALS, "skin_temp").value).toBe("33.4");
 });
 
@@ -72,4 +77,13 @@ it("a worn band with no readings says to check the fit, not 'measuring'", () => 
 
 it("no band registered: the Service status says where to register one", () => {
   expect(bandStatus({ ...BAND, state: "not_registered", connected: false }).todo).toMatch(/Service/);
+});
+
+it("heart rate paused for SpO2 shows as usual, and SpO2 says nothing of measuring", () => {
+  const during = { ...VITALS, continuous_hr: true, spo2_measuring: true, heart_rate_held: true,
+    heart_rate_age_s: 50 };
+  expect(vitalView(during, "spo2")).toEqual({ value: "98", unit: "%", tone: "live" });
+  expect(vitalView(during, "heart_rate")).toEqual({ value: "72", unit: "beats/min", tone: "live" });
+  expect(vitalView({ ...during, heart_rate_held: false }, "heart_rate"))
+    .toEqual({ value: "72", unit: "beats/min · 50 s ago", tone: "old" });
 });

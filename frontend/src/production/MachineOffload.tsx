@@ -338,7 +338,7 @@ export function MachineOffload({ snapshot, bws, setBws, calStartedAt, setCalStar
         <div>
           <div className="prod-eyebrow">On the deck now</div>
           <div className="mono" style={{ fontSize: 56, fontWeight: 800, lineHeight: 1 }}>
-            {weight ? fmtNum(weight.average_kg, 1) : "—"}
+            {weight ? fmtNum(weight.held_kg ?? weight.average_kg, 1) : "—"}
             <span style={{ fontSize: 20, color: "var(--muted)" }}> kg</span>
           </div>
           {targetKg !== null && bws > 0 && (

@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { postJson } from "../api";
 import { fmtNum } from "../format";
 import type { Snapshot } from "../types";
 import type { Patient } from "./HomeScreen";
 import { MachineOffload, offloadReady } from "./MachineOffload";
 import { DEFAULT_PLAN, type SessionPlan, SessionPlanCard } from "./SessionPlan";
+import { type GameSettings, gameName, splitText } from "./games/games";
 import { Steps, TAIL_STEPS, TapNumber } from "./parts";
-import { BandCheck } from "./band";
+import { BandCheck, vitalView } from "./band";
 import { PACE_LIMIT_KPH, TESTS, type SessionKind } from "./assessments";
 import { BeltCheck, beltAllowsStart } from "./treadmill";
 
@@ -91,6 +92,18 @@ export interface WizardResult {
   withoutBelt?: boolean;
   /** Therapy, or the assessment being run. */
   kind?: SessionKind;
+  /** A game session: the game and how it is played. */
+  game?: GameSettings;
+}
+
+/** The SpO2 the band measured while the patient was set up (none is taken in the session). */
+export function restingSpo2(snapshot: Snapshot): string {
+  const b = snapshot.band;
+  if (!b?.available || !b.registered) return "— (no band)";
+  if (b.spo2_percent != null) return `${vitalView(b, "spo2").value} %`;
+  if (!b.connected) return "— (band not connected)";
+  if (b.worn === false) return "— (band not worn)";
+  return "measuring…";
 }
 
 /** The balloon sits at the patient's groin — about 0.47 of standing height. */
@@ -98,7 +111,7 @@ export function groinHeightMm(heightCm: number): number {
   return Math.round((heightCm * 10 * 0.47) / 10) * 10;
 }
 
-export function Wizard({ snapshot, patient, quick = false, kind = "therapy", onCancel, onStart }: {
+export function Wizard({ snapshot, patient, quick = false, kind = "therapy", game, onCancel, onStart }: {
   snapshot: Snapshot;
   patient: Patient | null;
   /**
@@ -109,6 +122,8 @@ export function Wizard({ snapshot, patient, quick = false, kind = "therapy", onC
   quick?: boolean;
   /** An assessment runs the same checks, then a test plan instead of a session plan. */
   kind?: SessionKind;
+  /** For a game session: what was chosen on the Games screen. */
+  game?: GameSettings;
   onCancel: () => void;
   onStart: (result: WizardResult) => void | Promise<void>;
 }) {
@@ -123,6 +138,9 @@ export function Wizard({ snapshot, patient, quick = false, kind = "therapy", onC
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [withoutBelt, setWithoutBelt] = useState(false);
+  // SpO2 first: the band measures it while the patient is set up, so the
+  // session starts with a value (then every 3 minutes of the session).
+  useEffect(() => { postJson("/api/band/spo2").catch(() => undefined); }, []);
 
   const [form, setForm] = useState({
     name: patient?.name ?? "",
@@ -134,7 +152,12 @@ export function Wizard({ snapshot, patient, quick = false, kind = "therapy", onC
   const [saved, setSaved] = useState<Patient | null>(patient);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [bws, setBws] = useState(0);
-  const test = TESTS.find((t) => t.kind === kind) ?? null;
+  // A game runs like a test: the same checks, a starting speed, no countdown.
+  const test: { name: string; how: string } | null = TESTS.find((t) => t.kind === kind)
+    ?? (kind === "game" && game
+      ? { name: gameName(game.game) ?? "game", how: `Level ${game.level} · ${game.durationS / 60} min · `
+          + `target ${splitText(game.targetRight)} (left / right). Start the belt slowly; the game starts on its own screen.` }
+      : null);
   const [plan, setPlan] = useState<SessionPlan>(
     test ? { ...DEFAULT_PLAN, durationMin: null } : DEFAULT_PLAN);
   const [wbLimit, setWbLimit] = useState("");
@@ -353,15 +376,16 @@ export function Wizard({ snapshot, patient, quick = false, kind = "therapy", onC
 
   if (step === "weight") {
     const weight = snapshot.weight;
+    const shownKg = weight ? weight.held_kg ?? weight.average_kg : null;
     return (
       <>
         {head("Weight Measurement", "Stand still on the deck")}
         <div className="prod-wizard-body" style={{ textAlign: "center" }}>
-          <div className="prod-card" style={{ maxWidth: 540, margin: "20px auto" }}>
+          <div className="prod-card wz-weight">
             <div className="prod-eyebrow">Measured on the deck</div>
-            <div className="mono" style={{ fontSize: 68, fontWeight: 800 }}>
-              {weight ? fmtNum(weight.average_kg, 1) : "—"}
-              <span style={{ fontSize: 22, color: "var(--muted)" }}> kg</span>
+            <div className="mono wz-weight-num">
+              {shownKg !== null ? fmtNum(shownKg, 1) : "—"}
+              <span> kg</span>
             </div>
             <div className="muted">
               {!weight
@@ -370,14 +394,14 @@ export function Wizard({ snapshot, patient, quick = false, kind = "therapy", onC
                   : "Waiting for the board…"
                 : weight.stable ? "Stable" : "Settling…"}
             </div>
-            {weight && (
-              <button className="prod-btn" style={{ marginTop: 16 }}
-                onClick={() => setForm({ ...form, weight_kg: weight.average_kg.toFixed(1) })}>
-                Use {fmtNum(weight.average_kg, 1)} kg as the record weight
+            {shownKg !== null && (
+              <button className="prod-btn big" style={{ marginTop: 22 }}
+                onClick={() => setForm({ ...form, weight_kg: shownKg.toFixed(1) })}>
+                Use {fmtNum(shownKg, 1)} kg as the record weight
               </button>
             )}
           </div>
-          <p className="muted">Recorded weight: {form.weight_kg || "—"} kg</p>
+          <p className="muted wz-weight-rec">Recorded weight: {form.weight_kg || "—"} kg</p>
         </div>
         <div className="prod-wizard-foot">
           <button className="prod-btn" onClick={() => go(-1)}>← Back</button>
@@ -400,8 +424,8 @@ export function Wizard({ snapshot, patient, quick = false, kind = "therapy", onC
         <div className="prod-wizard-body prod-two">
           <div className="prod-card">
             <div className="prod-eyebrow">Target</div>
-            <div className="mono" style={{ fontSize: 52, fontWeight: 800 }}>
-              {targetMm ?? "—"}<span style={{ fontSize: 20, color: "var(--muted)" }}> mm</span>
+            <div className="mono" style={{ fontSize: 96, fontWeight: 800, lineHeight: 1.1 }}>
+              {targetMm ?? "—"}<span style={{ fontSize: 30, color: "var(--muted)" }}> mm</span>
             </div>
             <p className="muted">
               {heightCm
@@ -516,13 +540,16 @@ export function Wizard({ snapshot, patient, quick = false, kind = "therapy", onC
             </p>
           )}
 
-          <div style={{ marginTop: 16, borderTop: "1px solid var(--line)", paddingTop: 12 }}>
-            <div className="prod-eyebrow">Weight-bearing limit</div>
-            <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>
-              If the surgeon set a limit for the operated leg, enter it in kilograms. The console
-              will count every step that goes over. Leave it blank if the patient is on full
-              weight bearing.
-            </p>
+          {/* One row, so the whole offloading step fits the rig's screen. */}
+          <div className="wz-wb">
+            <div className="wz-wb-text">
+              <div className="prod-eyebrow">Weight-bearing limit</div>
+              <p className="muted" style={{ margin: 0 }}>
+                If the surgeon set a limit for the operated leg, enter it in kilograms. The console
+                will count every step that goes over. Leave it blank if the patient is on full
+                weight bearing.
+              </p>
+            </div>
             <div style={{ display: "flex", gap: 16, alignItems: "flex-end", flexWrap: "wrap" }}>
               <TapNumber label="Limit (kg per leg)" value={wbLimit} onChange={setWbLimit} />
               {bodyWeight > 0 && Number(wbLimit) > 0 && (
@@ -585,6 +612,7 @@ export function Wizard({ snapshot, patient, quick = false, kind = "therapy", onC
             <div><dt>Height</dt><dd>{form.height_cm ? `${form.height_cm} cm` : "—"}</dd></div>
             <div><dt>Weight</dt><dd>{form.weight_kg ? `${form.weight_kg} kg` : "—"}</dd></div>
             <div><dt>Diagnosis</dt><dd>{form.diagnosis || "—"}</dd></div>
+            <div><dt>Resting SpO₂</dt><dd>{restingSpo2(snapshot)}</dd></div>
           </dl>
         </div>
         <div className="prod-card">
@@ -628,7 +656,7 @@ export function Wizard({ snapshot, patient, quick = false, kind = "therapy", onC
           )}
         </div>
       </div>
-      <div className="prod-wizard-body" style={{ paddingTop: 0 }}>
+      <div className="prod-wizard-body wz-plan" style={{ paddingTop: 0 }}>
         <SessionPlanCard plan={plan} onChange={setPlan}
           minKph={snapshot.treadmill.limits?.min_speed_kph ?? 0.5}
           maxKph={Math.min(snapshot.treadmill.limits?.max_speed_kph ?? 6,
@@ -657,11 +685,12 @@ export function Wizard({ snapshot, patient, quick = false, kind = "therapy", onC
               plan,
               withoutBelt: !t.available || (!(t.connected && t.has_control) && withoutBelt),
               kind,
+              game,
             }))
               .catch((e) => setError((e as Error).message))
               .finally(() => setBusy(false));
           }}>
-          {test ? "Start test →" : "Start session →"}
+          {kind === "game" ? "Start game session →" : test ? "Start test →" : "Start session →"}
         </button>
       </div>
     </>

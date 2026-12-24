@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CAPABILITIES, HEIGHT_NOT_HOMED, NO_EXTRAS, NO_TREADMILL, drivingAt } from "../testFixtures";
 import type { Snapshot } from "../types";
 import type { Patient } from "./HomeScreen";
-import { Wizard } from "./Wizard";
+import { Wizard, restingSpo2 } from "./Wizard";
 
 /**
  * Most machines in the field have the load cells and nothing else: the deck
@@ -19,7 +19,7 @@ const snapshot = (over: Partial<Snapshot> = {}) =>
     calibration: { status: "ok", message: "", method: "defaults", in_use: "defaults" },
     warnings: [],
     weight: {
-      live_kg: 70, average_kg: 70, std_kg: 0.1, stable: true,
+      live_kg: 70.5, average_kg: 70.34, held_kg: 70, std_kg: 0.1, stable: true,
       cells_kg: [17.5, 17.5, 17.5, 17.5], raw: [0, 0, 0, 0], window_s: 2,
     },
     treadmill: NO_TREADMILL,
@@ -260,3 +260,25 @@ describe("a quick session", () => {
   });
 });
 
+
+describe("resting SpO2, measured while the patient is set up", () => {
+  const band = (over: object) => snapshot({ band: {
+    available: true, registered: true, connected: true, worn: true, spo2_percent: null, spo2_age_s: null,
+    ...over } } as unknown as Partial<Snapshot>);
+
+  it("asks the band for it when the onboarding opens", () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<Wizard snapshot={snapshot()} patient={patient} onCancel={() => {}} onStart={() => {}} />);
+    expect(fetchMock).toHaveBeenCalledWith("/api/band/spo2", expect.objectContaining({ method: "POST" }));
+    vi.unstubAllGlobals();
+  });
+
+  it("says what there is for the verify step", () => {
+    expect(restingSpo2(snapshot())).toBe("— (no band)");
+    expect(restingSpo2(band({ spo2_percent: 97, spo2_age_s: 30 }))).toBe("97 %");
+    expect(restingSpo2(band({}))).toBe("measuring…");
+    expect(restingSpo2(band({ worn: false }))).toBe("— (band not worn)");
+    expect(restingSpo2(band({ connected: false }))).toBe("— (band not connected)");
+  });
+});

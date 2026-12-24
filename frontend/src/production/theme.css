@@ -408,7 +408,7 @@
 .prod-landing-tiles {
   flex: 1; min-height: 0;
   display: grid; gap: clamp(14px, 2vw, 22px);
-  grid-template-columns: repeat(3, 1fr); grid-template-rows: 1fr;
+  grid-template-columns: repeat(4, 1fr); grid-template-rows: 1fr;
 }
 
 .prod-tile {
@@ -628,21 +628,32 @@
 .rating-b.on.r7, .rating-b.on.r8, .rating-b.on.r9, .rating-b.on.r10 { background: var(--danger, #e5534b); color: #fff; }
 
 /* ---- session Operation tab ---- */
-.op { display: grid; gap: 12px; grid-template-columns: 84px minmax(170px, 1fr) minmax(260px, 1.4fr) minmax(300px, 1.5fr) 84px;
-  grid-template-areas: "ls st ce ri rs" "bar bar bar bar bar" "adv adv adv adv adv"; }
-.op > .op-ladder:first-child { grid-area: ls; }
+.op { display: grid; gap: 12px; grid-template-columns: minmax(200px, 1fr) minmax(260px, 1.2fr) minmax(320px, 1.4fr);
+  grid-template-areas: "st ce ri" "adv adv adv"; }
 .op-stats { grid-area: st; }
 .op-centre { grid-area: ce; }
 .op-right { grid-area: ri; }
-.op > .op-ladder:nth-child(5) { grid-area: rs; }
-.op-bar { grid-area: bar; }
 .op-advice { grid-area: adv; }
-.op-ladder { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+/* The session's control bar (SessionControls): once, above the tabs. */
+.sc { display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: flex-end; padding: 12px 16px;
+  border-bottom: 1px solid var(--line); }
+.sc-group { display: grid; gap: 6px; justify-items: start; }
+.sc-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.sc-presets { display: flex; gap: 6px; }
+.sc .op-step { flex: none; min-width: 56px; min-height: 48px; font-size: 17px; }
+/* The Gait analysis tab. */
+.gait { display: grid; gap: 14px; }
+.gait-grid { display: grid; gap: 14px; grid-template-columns: minmax(380px, 1fr) minmax(380px, 1.2fr); align-items: start; }
+.gait-table { width: 100%; border-collapse: collapse; font-size: 15px; }
+.gait-table th, .gait-table td { padding: 9px 10px; border-bottom: 1px solid var(--line); text-align: left; }
+.gait-table thead th { font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.gait-table td.mono { font: 700 18px ui-monospace, monospace; }
+.gait-table td small { font-size: 12px; color: var(--muted); font-weight: 500; }
+.gait-table td.warn { color: var(--warn, #f5b041); font-weight: 600; }
 .op-step { flex: 1; min-height: 52px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel);
   color: var(--fg); font: 800 20px ui-monospace, monospace; cursor: pointer; }
 .op-step.on { border-color: var(--accent); color: var(--accent); background: rgba(25,229,165,.1); }
 .op-step:disabled { opacity: .4; cursor: default; }
-.op-unit { text-align: center; color: var(--muted); font-size: 12.5px; font-weight: 700; }
 .op-stats { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; display: grid; gap: 12px; align-content: start; }
 .op-stat-v { font: 800 24px ui-monospace, monospace; line-height: 1.1; }
 .op-stat-u { font-size: 12px; font-weight: 500; color: var(--muted); }
@@ -660,15 +671,11 @@
 .op-ring-in { width: 184px; height: 184px; border-radius: 50%; background: var(--bg, #0d1117); display: grid; place-content: center; text-align: center; gap: 4px; }
 .op-ring-v { font: 800 46px ui-monospace, monospace; line-height: 1; }
 .op-ring-u { font-size: 12px; color: var(--muted); }
-.op-laps { display: grid; justify-items: center; gap: 2px; border: 2px solid rgba(245,176,65,.5); border-radius: 999px; padding: 8px 34px; }
-.op-laps-v { font: 800 28px ui-monospace, monospace; }
 .op-end { display: flex; gap: 10px; align-items: center; color: var(--warn, #f5b041); font-weight: 600; }
 .op-right { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; display: grid; gap: 16px; align-content: start; }
 .op-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 6px; }
 .op-rating .rating-b { min-width: 34px; height: 36px; font-size: 14px; }
 .op-ask { justify-self: start; border: 1px dashed var(--accent); color: var(--accent); border-radius: 999px; padding: 4px 12px; font-size: 13px; }
-.op-bar { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
-.op-bar-g { display: grid; justify-items: center; gap: 2px; }
 .op-advice { border: 1px solid rgba(245,176,65,.5); background: rgba(245,176,65,.08); color: var(--warn, #f5b041); border-radius: 12px; padding: 10px 14px; font-weight: 600; }
 @media (max-width: 1100px) {
   .op { grid-template-columns: 72px 1fr 1fr 72px; grid-template-areas: "ls ce ce rs" "ls st ri rs" "bar bar bar bar" "adv adv adv adv"; }
@@ -825,10 +832,375 @@
 .pace-label { color: var(--muted); font-size: 13px; }
 .pace-big { font-size: 46px; font-weight: 800; font-family: ui-monospace, monospace; line-height: 1.1; }
 .pace-big small { font-size: 18px; font-weight: 600; color: var(--muted); }
+/* The belt's speed during the test: the biggest thing on the card. */
+.pace-now { display: flex; flex-direction: column; gap: 2px; }
+/* About four times the old 72px, shrunk on narrow screens so it never overflows the card. */
+.pace-now-val { font-size: clamp(110px, 26vw, 288px); font-weight: 800; font-family: ui-monospace, monospace;
+                line-height: .95; letter-spacing: -.04em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pace-now-val small { font-size: clamp(22px, 3.5vw, 40px); font-weight: 600; color: var(--muted); letter-spacing: 0; }
 .pace-try { display: flex; align-items: center; gap: 24px; margin: 10px 0 4px; }
 .pace-apply { font-size: 18px; padding: 16px 26px; }
 .pace-note { color: var(--warn); font-size: 13.5px; }
-.pace-foot { margin-top: 14px; font-size: 12.5px; }
+.pace-foot { margin-top: 14px; font-size: 12.5px; display: flex; align-items: center;
+             justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.pace-mode { font-size: 12.5px; padding: 6px 12px; }
+/* Cancel test: grey and away from End test and save, so it is never mistaken for it. */
+.prod-cancel { font-size: 13px; }
+.prod-cancel.confirm { color: var(--warn); border-color: var(--warn); }
+/* Automatic: the words beside a live bar of where the walker is on the deck. */
+.pace-auto { display: flex; gap: 20px; align-items: stretch; }
+.pace-auto > div:first-child { flex: 1; min-width: 0; }
+.pace-deck { display: flex; flex-direction: column; align-items: center; gap: 6px; flex: none; width: 120px; }
+.pace-deck-end { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.pace-deck-bar { position: relative; width: 64px; height: 220px; border-radius: 12px;
+                 background: rgba(255, 255, 255, .06); border: 1px solid var(--line); overflow: hidden; }
+.pace-deck-zone { position: absolute; left: 0; right: 0; background: rgba(62, 207, 142, .22); }
+.pace-deck-line { position: absolute; left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px;
+                  background: var(--ok, #3ecf8e); }
+.pace-deck-dot { position: absolute; left: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px;
+                 border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 3px rgba(0, 0, 0, .35);
+                 transition: top .5s ease; }
+.pace-deck-dot.in { background: var(--ok, #3ecf8e); }
 .pace-warn { border: 1px solid var(--danger, #ff6378); background: rgba(255, 77, 94, .1); color: inherit;
              border-radius: 12px; padding: 12px 16px; font-size: 14.5px; }
 .pace-warn.soft { border-color: var(--warn); background: rgba(245, 183, 78, .1); }
+
+/* =====================================================================================
+   The rig's own screen (1920 x 1080, read from the deck): every clinic screen fills the
+   height, and what the walker presses is big. Added 13 Dec 2026.
+   ===================================================================================== */
+
+/* ---- session screens: top bar, tabs, the rest, and the dock at the bottom ---- */
+.sess { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.sess .prod-session-top { flex: none; padding: 12px 20px; gap: 22px; }
+.sess .prod-session-top strong { font-size: 21px; }
+.sess-clock { font-size: 32px; font-weight: 800; }
+.sess .prod-session-top .prod-btn { min-height: 58px; font-size: 18px; padding: 0 24px; }
+.sess-tabs { flex: none; align-items: center; padding: 0 16px; gap: 6px; }
+.sess-tabs .prod-tab { font-size: 19px; padding: 18px 24px; }
+.sess-prompt { font-size: 14px; margin-left: 12px; }
+.sess-tabs .sc { margin-left: auto; padding: 8px 0; border: none; flex-wrap: nowrap; gap: 28px; align-items: center; }
+.sess-tabs .sc-group { display: flex; align-items: center; gap: 12px; justify-items: initial; }
+.sess-tabs .sc .op-ring-l { font-size: 13px; }
+.sess-tabs .sc .op-step { min-width: 60px; min-height: 52px; font-size: 19px; }
+.sess-tabs .sc .prod-stepper button { width: 52px; height: 52px; font-size: 24px; }
+.sess-main { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 14px 16px; }
+.sess-tab { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.sess-test { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+
+/* ---- the dock (BeltDock) ---- */
+.dock { flex: none; display: flex; align-items: center; gap: 26px; padding: 14px 20px;
+  background: var(--panel); border-top: 1px solid var(--line); }
+.dock-speed { display: flex; align-items: center; gap: 16px; }
+.dock .dock-step { width: 108px; height: 108px; border-radius: 24px; font-size: 60px; font-weight: 700; line-height: 1;
+  background: var(--panel-2); border: 2px solid var(--line); color: var(--fg); cursor: pointer; }
+.dock .dock-step:active:not(:disabled) { border-color: var(--accent); }
+.dock .dock-step:disabled, .dock .dock-preset:disabled, .dock .dock-belt:disabled { opacity: .35; cursor: default; }
+.dock-val { display: grid; justify-items: center; min-width: 210px; }
+.dock-label { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.dock-num { font: 800 76px ui-monospace, monospace; line-height: 1; }
+.dock-unit { color: var(--muted); font-size: 15px; }
+.dock-presets { display: flex; gap: 8px; }
+.dock .dock-preset { min-width: 78px; height: 78px; border-radius: 16px; font: 800 24px ui-monospace, monospace;
+  background: var(--panel-2); border: 2px solid var(--line); color: var(--fg); cursor: pointer; }
+.dock .dock-preset.on { border-color: var(--accent); color: var(--accent); background: rgba(25,229,165,.1); }
+.dock-vitals { display: flex; gap: 30px; font-size: 18px; color: var(--muted); }
+.dock-vitals strong { font-size: 36px; color: var(--fg); font-family: ui-monospace, monospace; }
+.dock-end { margin-left: auto; display: flex; gap: 16px; }
+.dock .dock-belt { height: 108px; min-width: 240px; padding: 0 22px; border-radius: 24px; font-size: 26px; font-weight: 800;
+  background: var(--panel-2); border: 2px solid var(--line); color: var(--fg); cursor: pointer; }
+.dock .dock-belt.start { background: var(--accent); border-color: var(--accent); color: #062018; }
+.dock .dock-stop { height: 108px; min-width: 280px; padding: 0 24px; border-radius: 24px; font-size: 30px; font-weight: 900;
+  letter-spacing: .04em; background: var(--danger); border: none; color: #fff; cursor: pointer; }
+
+/* ---- the Session tab fills the height ---- */
+.sess .op { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; }
+.sess .op-stats, .sess .op-centre, .sess .op-right { min-height: 0; overflow: hidden; }
+.sess .op-stats { align-content: space-evenly; padding: 18px 24px; }
+.sess .op-stat-v { font-size: 42px; }
+.sess .op-stat-u { font-size: 17px; }
+.sess .op-ring-l { font-size: 13px; }
+.sess .op-centre { align-content: center; }
+.sess .op-ring { width: min(48vh, 27vw); height: min(48vh, 27vw); }
+.sess .op-ring-in { width: calc(100% - 40px); height: calc(100% - 40px); }
+.sess .op-ring-v { font-size: clamp(56px, 9vh, 104px); }
+.sess .op-ring-u { font-size: 16px; }
+.sess .op-right { align-content: space-evenly; padding: 18px 24px; }
+.sess .op-row strong { font-size: 30px; }
+.sess .op-rating .rating-row { flex-wrap: nowrap; gap: 8px; }
+.sess .op-rating .rating-b { flex: 1 1 0; min-width: 0; height: 64px; font-size: 22px; }
+.sess .op-advice { font-size: 18px; }
+
+/* ---- the Gait analysis tab: three full-height columns ---- */
+.gait { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.gait-col { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 14px; }
+.gait-col > .panel { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.gait-col .prod-metrics { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+.gait-col .prod-metric .v { font-size: 40px; }
+.gait-col canvas.chart, .gait-col canvas.chart.short { flex: 1 1 0; min-height: 60px; height: auto; }
+.gait .panel h2 { font-size: 18px; }
+.gait-table { font-size: 17px; }
+.gait .gait-table th, .gait .gait-table td { padding: 16px 10px; }
+.gait-table td.mono { font-size: 24px; }
+
+/* ---- the wizard (New Session and the tests' set-up): head, a body that fills, the foot at the bottom ---- */
+.prod-flow { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.prod-flow .prod-wizard-head { flex: none; padding: 18px 30px; gap: 28px; }
+.prod-flow .prod-wizard-head h2 { font-size: 30px; }
+.prod-flow .prod-wizard-head p { font-size: 16px; margin-top: 4px; }
+.prod-flow .prod-wizard-head .prod-btn { min-height: 56px; font-size: 17px; }
+.prod-flow .prod-step { width: 84px; gap: 7px; }
+.prod-flow .prod-step .bubble { width: 38px; height: 38px; font-size: 16px; }
+.prod-flow .prod-step .label { font-size: 13.5px; }
+.prod-flow .prod-wizard-body { flex: 1; min-height: 0; overflow: hidden; padding: 30px 40px; font-size: 17px; }
+.prod-flow .prod-wizard-body:not(.prod-two) { display: flex; flex-direction: column; }
+.prod-flow .prod-wizard-foot { flex: none; position: static; padding: 18px 30px; }
+.prod-flow .prod-wizard-foot .prod-btn { min-height: 80px; font-size: 21px; padding: 0 34px; }
+.prod-flow .prod-two { gap: 48px; }
+.prod-flow .prod-field > span { font-size: 15.5px; margin-bottom: 8px; }
+.prod-flow .prod-input { min-height: 66px; font-size: 22px; }
+.prod-flow .prod-grid-2 { gap: 22px; }
+.prod-flow .prod-chips { gap: 12px; }
+.prod-flow .prod-chip { font-size: 18px; padding: 15px 22px; }
+.prod-flow .prod-card { padding: 26px; }
+.prod-flow .prod-eyebrow { font-size: 13.5px; }
+.prod-flow .prod-btn { min-height: 56px; font-size: 17px; }
+.prod-flow .prod-check { padding: 18px 24px; margin-bottom: 12px; flex: 1 1 auto; max-height: 112px; align-items: center; }
+.prod-flow .prod-check .box { width: 40px; height: 40px; font-size: 22px; }
+.prod-flow .prod-check .title { font-size: 20px; }
+.prod-flow .prod-check .why { font-size: 15.5px; }
+.prod-flow .prod-critical { font-size: 12px; }
+.prod-flow .prod-list { font-size: 17px; }
+.prod-flow .muted { font-size: inherit; }
+
+/* ---- New Session and Assessments: a wide left column whose choices fill the height ---- */
+.prod-home { grid-template-columns: minmax(440px, 33%) minmax(0, 1fr); gap: 34px; padding: 28px 34px; }
+.prod-home .prod-eyebrow { font-size: 14px; }
+.prod-home .prod-btn { min-height: 54px; font-size: 17px; }
+.prod-home .prod-input { min-height: 62px; font-size: 21px; }
+.prod-start { flex: 1; min-height: 0; grid-auto-rows: minmax(0, 1fr); margin-bottom: 18px; }
+.prod-start button { padding: 30px; display: flex; flex-direction: column; justify-content: center; }
+.prod-start .icon { width: 64px; height: 64px; border-radius: 16px; margin-bottom: 18px; }
+.prod-start .icon svg { width: 30px; height: 30px; }
+.prod-start strong { font-size: 30px; }
+.prod-start small { font-size: 18px; margin-top: 6px; }
+.prod-stat { padding: 16px; }
+.prod-stat .n { font-size: 30px; }
+.prod-stat .l { font-size: 14px; }
+.prod-patient { padding: 20px 22px; gap: 20px; }
+.prod-patient .name { font-size: 21px; }
+.prod-patient .pid { font-size: 14px; }
+.prod-patient .meta { font-size: 15.5px; }
+.prod-patient .tag { font-size: 14px; }
+.prod-patient .go { font-size: 30px; }
+.prod-patient .prod-avatar { width: 58px; height: 58px; font-size: 19px; margin: 0; }
+.diag-tests { flex: 1; min-height: 0; grid-auto-rows: minmax(0, 1fr); gap: 14px; }
+.diag-test { padding: 28px; align-content: center; gap: 10px; }
+.diag-test strong { font-size: 27px; }
+.diag-test span { font-size: 18px; }
+.diag-test small { font-size: 15.5px; }
+.prod-flow .prod-wizard-body.prod-two { align-content: center; align-items: start; }
+.prod-flow .prod-wizard-body.prod-two > * { gap: 26px !important; }
+.prod-flow .prod-wizard-body:not(.prod-two) { justify-content: center; }
+.prod-flow .prod-input { min-height: 78px; font-size: 25px; }
+.prod-flow .prod-field > span { font-size: 17px; }
+.prod-flow .prod-chip { font-size: 20px; padding: 18px 24px; }
+.prod-flow .prod-chips { gap: 14px; }
+.wz-weight { width: 100%; max-width: 960px; margin: 0 auto; padding: 40px !important; }
+.wz-weight-num { font-size: clamp(110px, 17vh, 190px); font-weight: 800; line-height: 1.05; }
+.wz-weight-num span { font-size: .3em; color: var(--muted); }
+.wz-weight .muted { font-size: 22px; }
+.wz-weight-rec { font-size: 20px !important; margin-top: 18px; }
+.prod-flow .prod-wizard-body.wz-plan { flex: none; }
+.prod-flow .prod-dl { font-size: 19px; }
+.prod-flow .prod-dl > div { padding: 10px 0; }
+.prod-flow .prod-dl dt, .prod-flow .prod-dl dd { font-size: 19px; }
+.prod-flow .prod-dl > div { padding: 6px 0; }
+/* A tall step (offloading) must never be cut off: centre only when it fits, otherwise scroll. */
+.prod-flow .prod-wizard-body { overflow-y: auto; padding: 22px 36px; }
+.prod-flow .prod-wizard-body:not(.prod-two) { justify-content: safe center; }
+.prod-flow .prod-wizard-body.prod-two { align-content: safe center; }
+.wz-wb { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 30px; align-items: end; }
+.wz-wb-text p { font-size: 15px !important; }
+.prod-flow .prod-wizard-body .wz-wb .prod-input { min-height: 62px; }
+/* The offloading step is the tallest: tighter cards so it fits without scrolling. */
+.prod-flow .prod-wizard-body:has(.mo-cols) { padding-top: 12px; padding-bottom: 12px; }
+.prod-flow .prod-wizard-body:has(.mo-cols) .prod-card { padding: 18px 22px; }
+.prod-flow .prod-dl > div { padding: 1px 0; }
+.prod-flow .prod-dl dt, .prod-flow .prod-dl dd { font-size: 18px; }
+.prod-flow .prod-wizard-body.prod-two:has(+ .wz-plan) { padding-bottom: 10px; }
+.prod-flow .prod-wizard-body.prod-two:has(+ .wz-plan) .prod-card { padding: 18px 24px; }
+
+/* ---- the tests' panels fill the space above the dock ---- */
+.sess-test .pace { flex: 1; min-height: 0; grid-template-rows: auto minmax(0, 1fr); gap: 14px; }
+.sess-test .pace > .cop-banner { font-size: 17px; padding: 14px 18px; }
+.sess-test .pace-card { display: flex; flex-direction: column; justify-content: center; padding: 28px 34px; min-height: 0; overflow: hidden; }
+.sess-test .pace-step { font-size: 16px; }
+.sess-test .pace-label { font-size: 17px; }
+.sess-test .pace-card h2 { font-size: 32px; }
+.sess-test .pace-card p { font-size: 19px; }
+.sess-test .pace-big { font-size: 80px; }
+.sess-test .pace-big small { font-size: 28px; }
+.sess-test .pace-now-val { font-size: clamp(140px, 30vh, 320px); }
+.sess .pace-card .prod-btn, .sess .pace-apply { min-height: 68px; font-size: 21px; padding: 0 30px; }
+.sess .pace-mode { font-size: 16px; padding: 12px 18px; }
+.sess-test .pace-foot { font-size: 16px; }
+.sess-test .pace-note { font-size: 17px; }
+.sess-test .pace-auto { flex: 1; min-height: 0; }
+.sess-test .pace-deck { width: 170px; }
+.sess-test .pace-deck-end { font-size: 15px; }
+.sess-test .pace-deck-bar { width: 96px; height: auto; flex: 1; min-height: 220px; }
+.sess-test .pace-deck-dot { width: 42px; height: 42px; margin: -21px 0 0 -21px; }
+.sess-test .pace-warn { font-size: 18px; }
+.sess-test .pace-auto { flex: 1 0 auto; }
+.sess-test .pace-now-val { font-size: clamp(130px, 25vh, 300px); }
+.sess-test .pace-card { padding: 20px 34px; }
+.sess-test .pace-deck-bar { min-height: 160px; }
+.sess-test .pace-card.found .pace-big { font-size: clamp(130px, 25vh, 300px); line-height: 1; }
+.sess-test .pace-card.found .pace-big small { font-size: clamp(28px, 4vh, 44px); }
+
+/* ---- the COP walk test fills the space above the dock ---- */
+.sess-test { overflow-y: auto; }   /* a long result scrolls rather than being cut off */
+.sess-test .cop-test { flex: 1 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.sess-test .cop-test .cop-banner { font-size: 17px; padding: 14px 18px; }
+.sess-test .cop-start, .sess-test .cop-progress { flex: 1; flex-direction: column; justify-content: center;
+  align-items: center; text-align: center; gap: 26px; padding: 40px; }
+.sess-test .cop-start > div { flex: none; max-width: 1100px; }
+.sess-test .cop-start strong, .sess-test .cop-progress strong { font-size: 40px; display: block; }
+.sess-test .cop-start p, .sess-test .cop-progress .muted { font-size: 21px; line-height: 1.5; margin-top: 12px !important; }
+.sess-test .cop-start .prod-btn, .sess-test .cop-progress .prod-btn { min-height: 84px; font-size: 24px; padding: 0 48px; margin: 0; }
+.sess-test .cop-live-grid { flex: 1; }
+.sess-test .cop-progress-side { gap: 16px; align-content: center; padding: 28px; }
+.sess-test .cop-progress-side .prod-eyebrow { font-size: 15px; }
+.sess-test .cop-count { font-size: 30px; }
+.sess-test .cop-count .mono { font-size: 72px; }
+.sess-test .cop-bar { height: 16px; border-radius: 8px; }
+.sess-test .cop-progress-side .muted { font-size: 18px !important; }
+.sess-test .cop-status { font-size: 18px; padding: 8px 16px; }
+.sess-test .cop-warn-box { font-size: 17px; }
+.sess-test .cop-progress-side .prod-btn { min-height: 72px; font-size: 21px; }
+/* With a result on screen, the result is what matters: the start card shrinks back to one row. */
+.sess-test .cop-test:has(.cop-result) .cop-start { flex: none; flex-direction: row; text-align: left; padding: 18px 26px; gap: 24px; }
+.sess-test .cop-test:has(.cop-result) .cop-start > div { flex: 1; max-width: none; }
+.sess-test .cop-test:has(.cop-result) .cop-start strong { font-size: 22px; }
+.sess-test .cop-test:has(.cop-result) .cop-start p { font-size: 16px; margin-top: 4px !important; }
+.sess-test .cop-test:has(.cop-result) .cop-start .prod-btn { min-height: 64px; font-size: 19px; padding: 0 28px; }
+
+/* ---- the landing screen's bottom bar: as big as the session dock ---- */
+.prod-landing-foot > .prod-btn { min-height: 104px; }
+.prod-landing-foot .prod-landing-start { font-size: 34px; font-weight: 800; }
+.prod-landing-foot .prod-landing-start small { font-size: 17px; }
+.prod-landing-foot .prod-icon-btn { width: 128px; min-height: 104px; border-radius: 20px; }
+.prod-landing-foot .prod-icon-btn svg { width: 40px; height: 40px; }
+.prod-landing-foot .prod-icon-btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+/* With a weight-bearing limit the per-leg row takes part of the height: the rest scales down. */
+.sess-tab:has(> :nth-child(2)) .op-ring { width: min(30vh, 22vw); height: min(30vh, 22vw); }
+.sess-tab:has(> :nth-child(2)) .op-ring-v { font-size: clamp(44px, 6vh, 64px); }
+.sess-tab:has(> :nth-child(2)) .op-stats { padding: 10px 22px; align-content: space-between; }
+.sess-tab:has(> :nth-child(2)) .op-stat-v { font-size: 28px; }
+.sess-tab:has(> :nth-child(2)) .op-right { padding: 10px 22px; }
+.sess-tab:has(> :nth-child(2)) .op-rating .rating-b { height: 52px; }
+.sess-tab:has(> :nth-child(2)) .op-stats, .sess-tab:has(> :nth-child(2)) .op-vitals { gap: 6px; }
+.sess-tab:has(> :nth-child(2)) .op-vitals { padding: 6px 0; }
+
+/* ---- games ----------------------------------------------------------------- */
+.diag-tests.games-list { flex: none; grid-auto-rows: auto; margin: 0; }
+.game-settings { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: space-evenly; gap: 18px; }
+.game-setting { display: grid; gap: 10px; }
+.game-setting .plan-l { font-size: 15px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.game-setting small { font-size: 15px; }
+.game-chips { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.game-chips .prod-chip { min-width: 72px; font-size: 18px; padding: 12px 18px; }
+.game-split { font-size: 26px; min-width: 120px; text-align: center; }
+
+.game-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 12px 16px; }
+.game-setup { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px; justify-content: center;
+  max-width: 1100px; width: 100%; margin: 0 auto; }
+.game-setup h2 { margin: 0; font-size: 34px; }
+.game-steps { margin: 0; padding-left: 26px; display: grid; gap: 10px; font-size: 20px; }
+.game-steps li.done { color: var(--muted); text-decoration: line-through; }
+.game-steps li.now { color: var(--accent); }
+.game-live { display: grid; grid-template-columns: auto 1fr; gap: 6px 18px; align-items: baseline; font-size: 18px; }
+.game-live strong { font-size: 26px; }
+.game-actions { display: flex; gap: 14px; flex-wrap: wrap; }
+.game-actions .prod-btn { font-size: 20px; padding: 16px 28px; }
+.game-tiles { margin: 0; }
+.game-report { display: grid; gap: 14px; }
+.game-history { width: 100%; }
+
+.game-play { position: relative; flex: 1; min-height: 0; display: flex; }
+.game-sound { position: absolute; right: 16px; bottom: 150px; z-index: 2; }
+.game-sim-hint { position: absolute; left: 16px; bottom: 150px; z-index: 2; }
+
+.boat { position: relative; flex: 1; min-height: 0; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); }
+.boat-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.boat-hud-top { position: absolute; top: 14px; left: 18px; right: 18px; display: flex; justify-content: space-between;
+  pointer-events: none; }
+.boat-stat { background: rgba(11, 15, 20, .72); border: 1px solid var(--line); border-radius: 14px; padding: 10px 20px;
+  display: grid; }
+.boat-stat.right { text-align: right; }
+.boat-stat span { color: var(--muted); font-size: 15px; letter-spacing: .08em; text-transform: uppercase; }
+.boat-stat strong { font-size: 54px; line-height: 1.05; font-weight: 800; }
+.boat-paused { position: absolute; top: 40%; left: 50%; transform: translate(-50%, -50%);
+  background: rgba(11, 15, 20, .86); border: 2px solid var(--warn); color: var(--warn);
+  border-radius: 16px; padding: 22px 34px; font-size: 30px; font-weight: 700; text-align: center; max-width: 80%; }
+.boat-balance { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); width: min(900px, 70%);
+  background: rgba(11, 15, 20, .78); border: 1px solid var(--line); border-radius: 14px; padding: 10px 18px 14px; }
+.boat-split { display: flex; justify-content: space-between; align-items: baseline; font-size: 20px; color: var(--muted); }
+.boat-split strong { color: var(--fg); font-size: 34px; margin-left: 6px; }
+.boat-split .ok { color: var(--accent); font-weight: 700; font-size: 22px; }
+.boat-split .off { color: var(--warn); font-weight: 700; font-size: 22px; }
+.boat-bar { position: relative; height: 16px; margin-top: 8px; border-radius: 8px; background: var(--panel-2); }
+.boat-bar .zone { position: absolute; top: 0; bottom: 0; background: rgba(25, 229, 165, .3); border-radius: 8px; }
+.boat-bar .mark { position: absolute; top: -6px; width: 6px; height: 28px; margin-left: -3px; border-radius: 3px;
+  background: var(--fg); }
+
+/* ---- Left / right balance (Gait tab) -------------------------------------
+   Two percentages that add up to 100, and a marker on a bar whose shaded
+   middle is "even" (within 5 points). Amber, never red: uneven is worth
+   knowing, not a limit broken. */
+.prod-balance {
+  flex: none; background: var(--panel, #121a23); border: 1px solid var(--line, #1f2c38);
+  border-radius: 14px; padding: 14px 18px;
+}
+.prod-balance-split { display: flex; justify-content: space-between; margin-top: 6px; }
+.prod-balance-split > div { display: flex; flex-direction: column; }
+.prod-balance-split > div:last-child { align-items: flex-end; }
+.prod-balance-split .l { font-size: 12px; color: var(--muted, #7e8fa0); }
+.prod-balance-split strong { font-size: 40px; font-weight: 700; line-height: 1.05; }
+.prod-balance-split strong small { font-size: 16px; font-weight: 500; color: var(--muted, #7e8fa0); margin-left: 3px; }
+.prod-balance-split .heavier strong { color: var(--warn, #f5b041); }
+.prod-balance-bar {
+  position: relative; height: 14px; margin: 10px 0 8px; border-radius: 999px;
+  background: rgba(255, 255, 255, .07);
+}
+.prod-balance-bar .even {
+  position: absolute; top: 0; bottom: 0; left: 45%; width: 10%;
+  background: rgba(25, 229, 165, .22);
+}
+.prod-balance-bar .mid { position: absolute; top: -3px; bottom: -3px; left: 50%; width: 2px; background: rgba(255, 255, 255, .45); }
+.prod-balance-bar i {
+  position: absolute; top: 50%; width: 20px; height: 20px; border-radius: 50%;
+  transform: translate(-50%, -50%); background: var(--accent, #19e5a5);
+  border: 3px solid var(--bg, #0b1118); transition: left .2s linear;
+}
+.prod-balance-note { font-size: 13.5px; }
+.prod-balance-note strong { color: var(--warn, #f5b041); }
+.prod-balance-small { font-size: 12px; margin: 6px 0 0; }
+
+/* ---- Star reach: the standing game ---------------------------------------- */
+.star-prompt {
+  align-self: flex-start; background: rgba(11, 15, 20, .72); border: 1px solid var(--line);
+  border-radius: 14px; padding: 14px 28px; font-size: 34px; font-weight: 700; color: #ffd166;
+  min-width: 360px; text-align: center;
+}
+.star-tally { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 18px; }
+.star-tally > div { display: flex; flex-direction: column; }
+.star-tally > div.r { align-items: flex-end; text-align: right; }
+.star-tally strong { font-size: 40px; line-height: 1.05; }
+.star-tally small { font-size: 14px; min-height: 1.2em; }
+.star-split { flex-direction: row !important; gap: 22px; font-size: 18px; color: var(--muted); }
+.star-split strong { color: var(--fg); font-size: 26px; margin-left: 4px; }
+/* Star reach keeps its floor line and side labels low, so these go up, under the score boxes. */
+.game-play.standing .game-sound, .game-play.standing .game-sim-hint { bottom: auto; top: 130px; }

@@ -34,6 +34,7 @@ from treadmill.device.base import LinkState, PacketSource, StateChange, Transfer
 from treadmill.gait.cellhealth import CellHealthMonitor
 from treadmill.gait.cop_live import LiveCop
 from treadmill.gait.pace import SPEED_LIMIT_KPH, PaceTest
+from treadmill.games.balance import STANDING_GAMES, BalanceGame
 from treadmill.height.controller import HeightController
 from treadmill.logs import get_logger, log_event
 from treadmill.people.settings_pin import SettingsPin
@@ -61,6 +62,9 @@ ON_DECK_HOLD_S = 2.0
 RAMP_STEPS = 5
 RAMP_STEP_S = 2.0
 NO_DATA_AFTER_S = 1.5
+#: Below this many samples a second the board is stuck (the pressure sensor
+#: fault), and a game on the screen would steer on gappy data: it pauses.
+GAME_MIN_RATE_HZ = 300.0
 
 
 @dataclass
@@ -142,6 +146,8 @@ class Console:
         self.cop_test: CopTest | None = None
         #: The comfortable speed test, while a session of that kind runs.
         self.pace_test: PaceTest | None = None
+        #: The game, while a session of that kind runs.
+        self.game: BalanceGame | None = None
         self._cop_busy = False
         self.link_state = LinkState.WAITING
         self.link_detail = "Starting"
@@ -213,6 +219,7 @@ class Console:
             self._closing_session = True
             await self.treadmill.end_session()
         self.height.session_active = False
+        self.band.session_active = False
         # Last thing before the link goes: let the air out. Nothing on the board
         # will do it for us, so a console that exits with the pump running
         # leaves it running.
@@ -321,8 +328,18 @@ class Console:
                             if sample.t_us >= session.start_us:
                                 pace.add(sample.t_us, session.profile.cell_kg(sample.values))
                     except Exception as error:   # nor may this one
-                        log_event(log, logging.WARNING, "pace.test_failed", f"Comfortable speed test: {error}")
+                        log_event(log, logging.WARNING, "pace.test_failed",
+                                  f"Comfortable speed test: {error}")
                         self.pace_test = None
+                game = self.game
+                if game is not None and game.session is session:
+                    try:
+                        for sample in samples:
+                            if sample.t_us >= session.start_us:
+                                game.add(sample.t_us, session.profile.cell_kg(sample.values))
+                    except Exception as error:   # nor may a game
+                        log_event(log, logging.WARNING, "game.failed", f"Game: {error}")
+                        self.game = None
             self._last_data = time.monotonic()
 
     async def _health_log(self) -> None:
@@ -387,14 +404,31 @@ class Console:
         session.height_mm = self.height.target_mm
         session.set_deck(self.deck.geometry.length_m, self.deck.geometry.width_m)
         self.height.session_active = True
+        self.band.session_active = True     # measure throughout, whatever the temperature
+        # The SpO2 measured at rest during the onboarding (none is measured in the session).
+        resting = self.band.vitals().get("spo2_percent")
+        if resting is not None:
+            session.vitals_stats.resting_spo2 = int(resting)
         self.pace_test = None
         if details.kind == "pace-test":
             self.pace_test = self._new_pace_test(session)
+            asyncio.create_task(self._pace_drive(self.pace_test), name="pace-drive")
+        self.game = None
+        if details.kind == "game" and details.game is not None:
+            self.game = BalanceGame(
+                session.directory, width_m=self.deck.geometry.width_m,
+                target_right=details.game_target_right, level=details.game_level,
+                duration_s=details.game_duration_s or 180.0, game=details.game,
+                belt=self._belt_kph)
+            self.game.session = session
         # The wizard calibrated and set the offload before Start was pressed, so
         # the pump is already holding it. begin_session leaves that alone;
         # end_session is what clears it, so nothing reaches the next patient.
         await self.bws.begin_session()
-        if self.treadmill.can_control:
+        # A game played standing still never starts the belt: the patient is
+        # standing on it. The dock still starts it if the therapist chooses.
+        standing = details.kind == "game" and details.game in STANDING_GAMES
+        if self.treadmill.can_control and not standing:
             try:
                 await self.treadmill.begin_session()
                 # The plan's starting speed and incline. The belt always comes
@@ -617,6 +651,12 @@ class Console:
             except Exception as error:
                 log_event(log, logging.WARNING, "pace.test_failed", f"Comfortable speed test: {error}")
             self.pace_test = None
+        if self.game is not None:
+            try:
+                self.game.stop()                    # keeps whatever was played
+            except Exception as error:
+                log_event(log, logging.WARNING, "game.failed", f"Game: {error}")
+            self.game = None
         if self.cop_test is not None:
             try:
                 self.cop_test.stop()                # saves what there is
@@ -631,18 +671,27 @@ class Console:
         finally:
             self._closing_session = False
             self.height.session_active = False
+            self.band.session_active = False
         return self.sessions.stop(notes)
 
     async def cancel_session(self) -> dict[str, Any]:
         """Stops the belt and releases the offload, then discards the session.
 
         The same safe order as ending one. A COP test in progress is dropped,
-        not saved: nothing of a cancelled session goes into the record.
+        not saved: nothing of a cancelled session goes into the record. A
+        comfortable speed test is kept marked cancelled, for tuning; it never
+        counts as a result.
         """
         if self.sessions.active is None:
             raise RuntimeError("No session is running.")
         self._closing_session = True
         self.cop_test = None
+        self.game = None                            # a cancelled game is not kept
+        if self.pace_test is not None:
+            try:
+                self.pace_test.stop(cancelled=True)     # kept for tuning, never a result
+            except Exception as error:
+                log_event(log, logging.WARNING, "pace.test_failed", f"Comfortable speed test: {error}")
         self.pace_test = None
         try:
             await self.treadmill.end_session()
@@ -650,6 +699,7 @@ class Console:
         finally:
             self._closing_session = False
             self.height.session_active = False
+            self.band.session_active = False
         return self.sessions.cancel()
 
     # ---- the COP test ----------------------------------------------------
@@ -697,6 +747,49 @@ class Console:
 
     # ---- the comfortable speed test --------------------------------------
 
+    # ---- games -------------------------------------------------------------
+
+    def _belt_kph(self) -> float | None:
+        t = self.treadmill
+        if not t.ready or not t.running:
+            return None
+        return t.reported_speed_kph or t.target_speed_kph
+
+    def board_ok(self) -> bool:
+        """False while the board delivers a fraction of its samples (the stuck sensor)."""
+        rate = self.health.rate.rate_hz
+        return rate is not None and rate >= GAME_MIN_RATE_HZ
+
+    def game_input(self) -> dict[str, Any]:
+        """What a game screen steers by, sent many times a second."""
+        game = self.game
+        session = self.sessions.active
+        live = game.live() if game is not None and game.session is session else None
+        return {"game": live, "belt_kph": self._belt_kph(), "board_ok": self.board_ok()}
+
+    def _active_game(self) -> BalanceGame:
+        game = self.game
+        if game is None or game.session is not self.sessions.active:
+            raise RuntimeError("No game is running.")
+        return game
+
+    def game_neutral(self) -> dict[str, Any]:
+        return self._active_game().start_neutral()
+
+    def game_reach(self, side: str) -> dict[str, Any]:
+        return self._active_game().start_reach(side)
+
+    def game_start(self) -> dict[str, Any]:
+        return self._active_game().start()
+
+    def game_finish(self, coins: int, rocks: int, played_s: float | None,
+                    detail: dict[str, float] | None = None) -> dict[str, Any]:
+        return self._active_game().finish(coins, rocks, played_s, detail=detail)
+
+    def game_score(self, coins: int, rocks: int, played_s: float,
+                   detail: dict[str, float] | None = None) -> dict[str, Any]:
+        return self._active_game().report_score(coins, rocks, played_s, detail)
+
     def _new_pace_test(self, session: ActiveSession) -> PaceTest:
         patient = session.details.patient_id
         limits = self.treadmill.limits
@@ -728,6 +821,40 @@ class Console:
         test = self.pace_test
         if test is None or test.session is not self.sessions.active:
             return None
+        return test.live()
+
+    async def _pace_drive(self, test: PaceTest) -> None:
+        """Automatic: sends the belt whatever the test asks for, while the test lasts.
+
+        The test decides; this only carries it out. A failure is logged and
+        the belt left where it is: the next tick may try again."""
+        while self.pace_test is test:
+            await asyncio.sleep(0.25)            # the test itself paces the changes (AUTO_EVERY_S)
+            if self.pace_test is not test or self._closing_session:
+                return
+            try:
+                kph = test.auto_command()
+                if kph is None or not self.treadmill.running:
+                    continue
+                await self.treadmill.set_speed(min(kph, SPEED_LIMIT_KPH))
+                test.record_auto(kph)
+            except (TreadmillError, ConnectionError, OSError) as error:
+                log_event(log, logging.WARNING, "pace.auto_failed", f"Automatic speed: {error}")
+            except Exception as error:      # never take the session down
+                log_event(log, logging.WARNING, "pace.test_failed", f"Comfortable speed test: {error}")
+
+    def pace_hand_speed(self) -> None:
+        """Somebody changed the belt speed by hand: automatic pauses."""
+        test = self.pace_test
+        if test is not None and test.session is self.sessions.active:
+            test.hand_change()
+
+    def pace_mode(self, auto: bool) -> dict[str, Any]:
+        """Automatic on (and resumed), or suggestions only."""
+        test = self.pace_test
+        if test is None or test.session is not self.sessions.active:
+            raise RuntimeError("No comfortable speed test is running.")
+        test.set_auto(auto)
         return test.live()
 
     async def apply_pace(self, kph: float) -> dict[str, Any]:

@@ -63,7 +63,7 @@ export interface Snapshot {
   calibration: { status: CalibrationState; message: string; method: string | null; in_use: string };
   weight: Weight | null;
   capture_ready: boolean;
-  simulator: "walking" | "static" | "empty" | null;
+  simulator: "walking" | "gait" | "static" | "empty" | null;
   treadmill: TreadmillState;
   /** The patient's wrist band. Missing from consoles older than the band. */
   band?: BandState;
@@ -108,6 +108,14 @@ export interface Vitals {
   /** Wrist skin temperature, not core body temperature. */
   skin_temp_c: number | null;
   skin_temp_age_s: number | null;
+  /** Heart rate every second (the band's exercise mode), during a session. */
+  continuous_hr?: boolean;
+  /** An SpO2 measurement is running now (about a minute, every 3 minutes in a session). */
+  spo2_measuring?: boolean;
+  /** Heart rate is paused for SpO2: its last value stands and is not out of date. */
+  heart_rate_held?: boolean;
+  /** The band saw movement during a measurement in the last 30 s. */
+  moving?: boolean;
 }
 
 /** The wrist band: one per console, registered on the Service screen. */
@@ -313,6 +321,36 @@ export interface GaitLive {
   amplitude_kg: number;
 }
 
+/** One foot's timing: medians of its recent strides. */
+export interface FootTiming {
+  stance_s: number;
+  swing_s: number;
+  single_support_s: number;
+  stride_s: number;
+  stance_pct: number;
+  n: number;
+}
+
+/** Stance, swing and support times, from the per-foot split. Not yet validated. */
+export interface GaitTiming {
+  available: boolean;
+  reason: string | null;
+  left?: FootTiming;
+  right?: FootTiming;
+  double_support_pct?: number;
+  running?: boolean;
+  stance_ratio?: number;
+  stance_shorter?: "left" | "right" | null;
+  single_support_ratio?: number;
+  single_support_shorter?: "left" | "right" | null;
+  swing_ratio?: number;
+  swing_shorter?: "left" | "right" | null;
+  /** In the saved summary only. */
+  strides?: number;
+  running_strides?: number;
+  validated?: boolean;
+}
+
 export interface SessionDetails {
   patient_name: string;
   patient_id: string;
@@ -326,8 +364,92 @@ export interface SessionDetails {
   notes: string;
   /** The surgeon's weight-bearing limit for the operated leg, in kg. */
   weight_bearing_limit_kg?: number | null;
-  /** "therapy", or the assessment this session is, e.g. "cop-test". */
+  /** "therapy", the assessment this session is (e.g. "cop-test"), or "game". */
   kind?: string;
+  /** A game session: which game, the target share on the right foot, level, length. */
+  game?: string | null;
+  game_target_right?: number;
+  game_level?: number;
+  game_duration_s?: number | null;
+}
+
+/** A game's live state, as the console reads it (20 times a second on /ws/game). */
+export interface GameLive {
+  game: string;
+  phase: "setup" | "neutral" | "ready" | "playing" | "finished";
+  state: "walking" | "standing" | "empty";
+  /** Share of the weight on the right foot, 0-1; null with nobody on the deck. */
+  share_right: number | null;
+  load_kg: number;
+  target_right: number;
+  band: number;
+  in_band: boolean;
+  level: number;
+  duration_s: number;
+  /** 0-1 while the balance point is being taken. */
+  neutral_progress: number | null;
+  /** The screen's score so far, as last sent: a reloaded screen resumes from it. */
+  score?: { coins: number; rocks: number; played_s: number };
+  neutral: { ok: boolean; reason?: string; walking?: boolean } | null;
+  /** Played standing still (Star reach). */
+  standing_game?: boolean;
+  balance_set?: boolean;
+  /** Star reach: how far the patient comfortably leans each way, m. */
+  reach?: {
+    left_m: number | null;
+    right_m: number | null;
+    capturing: "left" | "right" | null;
+    progress: number | null;
+    reason: string | null;
+  } | null;
+  result: GameSaved | null;
+}
+
+export interface GameInput {
+  game: GameLive | null;
+  belt_kph: number | null;
+  /** False while the board delivers a fraction of its samples. */
+  board_ok: boolean;
+}
+
+/** A finished game, as saved with the session. */
+export interface GameSaved {
+  game: string;
+  status: string;
+  started_at: string | null;
+  level: number;
+  target_right: number;
+  band: number;
+  duration_s: number;
+  played_s: number;
+  coins: number;
+  rocks: number;
+  on_deck_s: number;
+  time_in_band_percent: number | null;
+  mean_share_right: number | null;
+  median_share_right: number | null;
+  /** [second, mean share on the right] for the report's chart. */
+  timeline?: [number, number][];
+  /** Star reach: how far each way the stars were placed within, m. */
+  reach_m?: { left: number | null; right: number | null } | null;
+  /** Star reach: stars caught and missed, and mean time to reach, per side. */
+  detail?: Record<string, number> | null;
+}
+
+/** One earlier game of a patient, for comparison. */
+export interface GameHistoryRow {
+  session_id: string;
+  game: string;
+  started_at: string | null;
+  level: number;
+  target_right: number;
+  coins: number;
+  rocks: number;
+  time_in_band_percent: number | null;
+  mean_share_right: number | null;
+  played_s: number;
+  status: string;
+  detail?: Record<string, number> | null;
 }
 
 export interface Condition {
@@ -371,6 +493,10 @@ export interface SessionLive {
   belt_controlled?: boolean;
   feet: FeetLive;
   weight_bearing: WeightBearing;
+  /** Left / right share of the weight; absent from consoles older than 24 Dec 2026. */
+  balance?: BalanceLive;
+  /** Stance and swing times; absent from consoles older than December 2026. */
+  timing?: GaitTiming;
   /** The Operation page: countdown, energy, belt distance, pain and effort. */
   operation?: OperationLive;
 }
@@ -507,10 +633,47 @@ export interface OperationSummary {
   pain_end: number | null;
   effort_peak: number | null;
   ratings: Rating[];
+  /** The wrist band over the session; null when it gave nothing. */
+  vitals?: VitalsSummary | null;
+}
+
+export interface VitalsSummary {
+  heart_rate_mean: number | null;
+  heart_rate_min: number | null;
+  heart_rate_max: number | null;
+  /** Measured at rest in the onboarding: the band cannot do it alongside heart rate. */
+  resting_spo2_percent: number | null;
+  skin_temp_mean: number | null;
+  readings: number;
+}
+
+/** The share of the weight on each side, live: the Balance panel. */
+export interface BalanceLive {
+  state: "walking" | "standing" | "empty";
+  /** Share on the right over the last window_s, 0-1; null until settled. */
+  share_right: number | null;
+  /** Its standard deviation over the window, as a share. */
+  variation: number | null;
+  window_s: number;
+  /** More than 5 points off 50 / 50. */
+  uneven: boolean;
+  /** Walking only, the whole session so far. */
+  session_share_right: number | null;
+  walking_s: number;
+}
+
+export interface BalanceSummary {
+  mean_share_right: number;
+  sd: number;
+  walking_s: number;
 }
 
 export interface SessionSummary {
   weight_bearing?: WeightBearingSummary;
+  /** Walking only; sessions before 24 Dec 2026 have none. */
+  balance?: BalanceSummary | null;
+  /** Stance, swing and support times over the session's walking strides. */
+  timing?: GaitTiming;
   /** Sessions recorded before 28 Nov 2026 have none. */
   operation?: OperationSummary;
   blocks: Block[];
@@ -663,6 +826,8 @@ export interface SessionReport {
   cop_tests?: CopPart[];
   /** The comfortable speed test, when this session was one. */
   pace_test?: PaceSaved | null;
+  /** The game, when this session was one. */
+  game?: GameSaved | null;
 }
 
 /** What the comfortable speed test suggests trying next. */
@@ -682,12 +847,21 @@ export interface PaceResult {
   estimate_kph: number;
   offload_percent: number | null;
   found_at_s: number;
+  /** How it was found: the belt held steady or hunted round one speed (automatic), held a match, or bracketed. */
+  how?: "steady" | "hunted" | "held" | "bracketed";
 }
 
 export interface PaceTestLive {
   state: "waiting" | "warmup" | "finding" | "found";
   limit_kph: number;
+  /** The belt follows the walker; false: suggestions only. */
+  auto: boolean;
+  /** Automatic, paused because the speed was changed by hand. */
+  paused: boolean;
+  /** Automatic: what the belt is doing now. */
+  action: "faster" | "slower" | "holding" | null;
   belt_kph: number | null;
+  warmup_s: number;
   steps: number;
   warmup_left_s: number;
   warmup_restarted: boolean;
@@ -699,6 +873,16 @@ export interface PaceTestLive {
   suggestion: PaceSuggestion | null;
   matched_s: number | null;
   match_needed_s: number;
+  /** Where the walker is from the middle of the deck, m, forward positive (null: no recent steps). */
+  pos_m: number | null;
+  /** The still zone, m behind and ahead of the middle: inside it the belt keeps its speed. */
+  zone_back_m: number;
+  zone_front_m: number;
+  /** Automatic, still at the start speed: the walker should step ahead to get going. */
+  at_start: boolean;
+  /** Automatic: how long the belt has held its speed, toward steady_needed_s. */
+  steady_s: number | null;
+  steady_needed_s: number;
   result: PaceResult | null;
   warning: { kind: "rails" | "back" | "no_steps"; text: string; todo: string } | null;
   /** This patient's previous result, to compare against. */
@@ -707,10 +891,12 @@ export interface PaceTestLive {
 }
 
 export interface PaceSaved {
-  status: "complete" | "incomplete";
+  status: "complete" | "incomplete" | "cancelled";
+  mode?: "automatic" | "suggestions";
   started_at: string;
   result: PaceResult | null;
   applies: { t: number; kph: number; from_kph: number | null }[];
+  auto_changes?: { t: number; kph: number; from_kph: number | null }[];
   warmup_pos_m: number | null;
 }
 
@@ -719,6 +905,8 @@ export type CalibrationState = "ok" | "missing" | "firmware_mismatch";
 export interface Weight {
   live_kg: number;
   average_kg: number;
+  /** The average, held still while a standing person only sways (0.3 kg band). */
+  held_kg?: number;
   std_kg: number;
   stable: boolean;
   cells_kg: [number, number, number, number];

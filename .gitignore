@@ -29,3 +29,9 @@ test data/
 
 .DS_Store
 handover/
+
+# Validation results: made from people's recordings
+tools/validation/results/
+
+# Raw load-cell exports for outside analysis: recordings of people, never versioned.
+exports/

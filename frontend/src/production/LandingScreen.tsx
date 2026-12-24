@@ -12,7 +12,7 @@ import { readiness } from "./parts";
  * reports, so they ask for the machine's settings PIN.
  */
 
-export type Destination = "new-session" | "assessments" | "patients" | "treadmill";
+export type Destination = "new-session" | "assessments" | "games" | "patients" | "treadmill";
 
 interface Tile {
   id: Destination;
@@ -24,6 +24,7 @@ interface Tile {
 const TILES: Tile[] = [
   { id: "new-session", title: "New Session", sub: "Register or pick a patient", icon: "plus" },
   { id: "assessments", title: "Assessments", sub: "COP walk · comfortable speed", icon: "spark" },
+  { id: "games", title: "Games", sub: "Balance boat · Star reach", icon: "boat" },
   { id: "patients", title: "Patients", sub: "Records, history and progress", icon: "person" },
 ];
 

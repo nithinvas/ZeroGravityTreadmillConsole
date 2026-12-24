@@ -4,8 +4,86 @@
     {
       "name": "treadmill-ui",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev", "--prefix", "frontend"],
+      "runtimeArgs": [
+        "run",
+        "dev",
+        "--prefix",
+        "frontend"
+      ],
       "port": 5173
+    },
+    {
+      "name": "treadmill-sim",
+      "runtimeExecutable": "backend/.venv/bin/treadmill",
+      "runtimeArgs": [
+        "serve",
+        "--source",
+        "sim-link",
+        "--protocol",
+        "link",
+        "--pump",
+        "usb",
+        "--height",
+        "sim",
+        "--treadmill",
+        "sim",
+        "--data-dir",
+        "/private/tmp/claude-501/-Users-adepunithinvas-projects-trendmill-console/5fd48e73-68f6-4aa3-870f-758a47046d1a/scratchpad/sim-data",
+        "--port",
+        "8080"
+      ],
+      "port": 8080
+    },
+    {
+      "name": "treadmill-sim-verify",
+      "runtimeExecutable": "backend/.venv/bin/treadmill",
+      "runtimeArgs": [
+        "serve",
+        "--source",
+        "sim-link",
+        "--protocol",
+        "link",
+        "--pump",
+        "usb",
+        "--height",
+        "sim",
+        "--treadmill",
+        "sim",
+        "--band",
+        "sim",
+        "--data-dir",
+        "/private/tmp/claude-501/-Users-adepunithinvas-projects-trendmill-console/ffa69315-370b-42a0-ae49-297bcacb8f3b/scratchpad/sim-data2",
+        "--port",
+        "8082"
+      ],
+      "port": 8082
+    },
+    {
+      "name": "cop-plots",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8099",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "/private/tmp/claude-501/-Users-adepunithinvas-projects-trendmill-console/ffa69315-370b-42a0-ae49-297bcacb8f3b/scratchpad"
+      ],
+      "port": 8099
+    },
+    {
+      "name": "cop-replay",
+      "runtimeExecutable": "backend/.venv/bin/python",
+      "runtimeArgs": [
+        "/private/tmp/claude-501/-Users-adepunithinvas-projects-trendmill-console/ffa69315-370b-42a0-ae49-297bcacb8f3b/scratchpad/copreplay.py",
+        "/private/tmp/claude-501/-Users-adepunithinvas-projects-trendmill-console/ffa69315-370b-42a0-ae49-297bcacb8f3b/scratchpad/cop-points.csv",
+        "170",
+        "240",
+        "8085",
+        "8082"
+      ],
+      "port": 8085
     }
   ]
 }
