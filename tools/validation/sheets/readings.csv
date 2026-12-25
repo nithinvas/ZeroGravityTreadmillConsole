@@ -1,0 +1,118 @@
+take,metric,screen,reference,notes
+2,incline_deg,,,low (screen %: 1% = 0.57 deg)
+2,deck_height_cm,,,low
+2,incline_deg,,,middle (screen %: 1% = 0.57 deg)
+2,deck_height_cm,,,middle
+2,incline_deg,,,top (screen %: 1% = 0.57 deg)
+2,deck_height_cm,,,top
+3C-T1,duration_s,,,
+3C-T1,walking_time_s,,,
+3C-T1,distance_m,,,
+3C-T1,belt_distance_m,,,
+3C-T1,pace_s_per_km,,,
+4-T1,offload_pct,,,at 20%
+4-T1,chamber_psi,,,at 20%
+4-T1,offload_pct,,,at 40%
+4-T1,chamber_psi,,,at 40%
+4-T1,offload_pct,,,at 50%
+4-T1,chamber_psi,,,at 50%
+4-T1,offload_pct,,,at 70%
+4-T1,chamber_psi,,,at 70%
+5COP-T1-1,step_width_cm,,,from the rear video
+5COP-T1-2,step_width_cm,,,from the rear video
+5SPEED-T1,comfortable_speed_kph,,,reference = the speed they pick themselves
+6-T1,heart_rate_bpm,,,minute 0
+6-T1,heart_rate_bpm,,,minute 0.5
+6-T1,heart_rate_bpm,,,minute 1
+6-T1,heart_rate_bpm,,,minute 1.5
+6-T1,heart_rate_bpm,,,minute 2
+6-T1,heart_rate_bpm,,,minute 2.5
+6-T1,heart_rate_bpm,,,minute 3
+6-T1,heart_rate_bpm,,,minute 3.5
+6-T1,heart_rate_bpm,,,minute 4
+6-T1,heart_rate_bpm,,,minute 4.5
+6-T1,heart_rate_bpm,,,minute 5
+6-T1,heart_rate_bpm,,,minute 5.5
+6-T1,heart_rate_bpm,,,minute 6
+6-T1,heart_rate_bpm,,,minute 6.5
+6-T1,heart_rate_bpm,,,minute 7
+6-T1,heart_rate_bpm,,,minute 7.5
+6-T1,heart_rate_bpm,,,minute 8
+6-T1,heart_rate_bpm,,,minute 8.5
+6-T1,heart_rate_bpm,,,minute 9
+6-T1,resting_spo2_pct,,,
+6-T1,skin_temp_c,,,
+3C-T2,duration_s,,,
+3C-T2,walking_time_s,,,
+3C-T2,distance_m,,,
+3C-T2,belt_distance_m,,,
+3C-T2,pace_s_per_km,,,
+4-T2,offload_pct,,,at 20%
+4-T2,chamber_psi,,,at 20%
+4-T2,offload_pct,,,at 40%
+4-T2,chamber_psi,,,at 40%
+4-T2,offload_pct,,,at 50%
+4-T2,chamber_psi,,,at 50%
+4-T2,offload_pct,,,at 70%
+4-T2,chamber_psi,,,at 70%
+5COP-T2-1,step_width_cm,,,from the rear video
+5COP-T2-2,step_width_cm,,,from the rear video
+5SPEED-T2,comfortable_speed_kph,,,reference = the speed they pick themselves
+6-T2,heart_rate_bpm,,,minute 0
+6-T2,heart_rate_bpm,,,minute 0.5
+6-T2,heart_rate_bpm,,,minute 1
+6-T2,heart_rate_bpm,,,minute 1.5
+6-T2,heart_rate_bpm,,,minute 2
+6-T2,heart_rate_bpm,,,minute 2.5
+6-T2,heart_rate_bpm,,,minute 3
+6-T2,heart_rate_bpm,,,minute 3.5
+6-T2,heart_rate_bpm,,,minute 4
+6-T2,heart_rate_bpm,,,minute 4.5
+6-T2,heart_rate_bpm,,,minute 5
+6-T2,heart_rate_bpm,,,minute 5.5
+6-T2,heart_rate_bpm,,,minute 6
+6-T2,heart_rate_bpm,,,minute 6.5
+6-T2,heart_rate_bpm,,,minute 7
+6-T2,heart_rate_bpm,,,minute 7.5
+6-T2,heart_rate_bpm,,,minute 8
+6-T2,heart_rate_bpm,,,minute 8.5
+6-T2,heart_rate_bpm,,,minute 9
+6-T2,resting_spo2_pct,,,
+6-T2,skin_temp_c,,,
+3C-T3,duration_s,,,
+3C-T3,walking_time_s,,,
+3C-T3,distance_m,,,
+3C-T3,belt_distance_m,,,
+3C-T3,pace_s_per_km,,,
+4-T3,offload_pct,,,at 20%
+4-T3,chamber_psi,,,at 20%
+4-T3,offload_pct,,,at 40%
+4-T3,chamber_psi,,,at 40%
+4-T3,offload_pct,,,at 50%
+4-T3,chamber_psi,,,at 50%
+4-T3,offload_pct,,,at 70%
+4-T3,chamber_psi,,,at 70%
+5COP-T3-1,step_width_cm,,,from the rear video
+5COP-T3-2,step_width_cm,,,from the rear video
+5SPEED-T3,comfortable_speed_kph,,,reference = the speed they pick themselves
+6-T3,heart_rate_bpm,,,minute 0
+6-T3,heart_rate_bpm,,,minute 0.5
+6-T3,heart_rate_bpm,,,minute 1
+6-T3,heart_rate_bpm,,,minute 1.5
+6-T3,heart_rate_bpm,,,minute 2
+6-T3,heart_rate_bpm,,,minute 2.5
+6-T3,heart_rate_bpm,,,minute 3
+6-T3,heart_rate_bpm,,,minute 3.5
+6-T3,heart_rate_bpm,,,minute 4
+6-T3,heart_rate_bpm,,,minute 4.5
+6-T3,heart_rate_bpm,,,minute 5
+6-T3,heart_rate_bpm,,,minute 5.5
+6-T3,heart_rate_bpm,,,minute 6
+6-T3,heart_rate_bpm,,,minute 6.5
+6-T3,heart_rate_bpm,,,minute 7
+6-T3,heart_rate_bpm,,,minute 7.5
+6-T3,heart_rate_bpm,,,minute 8
+6-T3,heart_rate_bpm,,,minute 8.5
+6-T3,heart_rate_bpm,,,minute 9
+6-T3,resting_spo2_pct,,,
+6-T3,skin_temp_c,,,

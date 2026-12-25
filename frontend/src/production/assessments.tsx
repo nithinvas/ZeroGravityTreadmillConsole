@@ -6,10 +6,10 @@ import { Icon } from "./Icon";
 import { initials } from "./parts";
 
 /** What a session is for: walking as treatment, or one of the assessments. */
-export type SessionKind = "therapy" | "cop-test" | "pace-test";
+export type SessionKind = "therapy" | "cop-test" | "pace-test" | "game";
 
 export interface AssessmentTest {
-  kind: Exclude<SessionKind, "therapy">;
+  kind: Exclude<SessionKind, "therapy" | "game">;
   name: string;
   /** One line on what it measures. */
   what: string;
@@ -34,12 +34,12 @@ export const TESTS: AssessmentTest[] = [
     name: "Comfortable speed test",
     what: "Finds the walking speed that feels natural, from the steps on the deck.",
     how: "A one-minute warm-up at one speed, then try the suggested speeds until it settles. "
-      + "Never above 5 km/h.",
+      + "Never above 8 km/h.",
   },
 ];
 
 /** The comfortable speed test's ceiling, km/h. The backend enforces it too. */
-export const PACE_LIMIT_KPH = 5;
+export const PACE_LIMIT_KPH = 8;
 
 export function testName(kind: string | null | undefined): string | null {
   return TESTS.find((t) => t.kind === kind)?.name ?? null;

@@ -156,8 +156,16 @@ class SimulatedBand:
     """A band in this process. Behaves like the V8 as far as the console can tell.
 
     Off the wrist it reports room temperature and zeros. On the wrist, a
-    measurement produces SpO2 after `spo2_after_s` and heart rate after
-    `hr_after_s`, once a second, until the measurement's time is up.
+    heart-rate measurement produces heart rate after `hr_after_s`, and an SpO2
+    measurement SpO2 after `spo2_after_s`, once a second, until its time is up.
+    Like the real V8, the heart-rate byte keeps the last heart rate at all other
+    times: a value that looks like a reading and is not one.
+
+    Exercise mode (0x19) sends a heart rate every second after `hr_after_s`
+    (0 until then). `exercise_supported=False` is a band that ignores it;
+    `spo2_in_exercise=False` one that gives no SpO2 while exercise mode runs
+    unpaused. With wear detection on (0x86), it reports being put on or taken
+    off while it measures.
     """
 
     name = "sim"
@@ -165,7 +173,8 @@ class SimulatedBand:
     DEVICE_NAME = "JCV8B SIM001"
 
     def __init__(self, *, tick_s: float = 1.0, spo2_after_s: float = 10.0,
-                 hr_after_s: float = 35.0) -> None:
+                 hr_after_s: float = 12.0, exercise_supported: bool = True,
+                 spo2_in_exercise: bool = True) -> None:
         self.address: str | None = None
         self.connected_address: str | None = None
         #: False: switched off or out of range. It neither advertises nor connects.
@@ -185,7 +194,16 @@ class SimulatedBand:
         self._task: asyncio.Task[None] | None = None
         self._measuring_s: float | None = None   # elapsed, while a measurement runs
         self._measure_for_s = 0.0
+        self._measure_kind = 0
+        self._last_hr = 0
         self._steps = 0
+        self.exercise_supported = exercise_supported
+        self.spo2_in_exercise = spo2_in_exercise
+        #: Seconds in exercise mode while it runs, None when it does not.
+        self._exercise_s: float | None = None
+        self._exercise_paused = False
+        self._wear_detection = False
+        self._reported_worn: bool | None = None
 
     @property
     def connected(self) -> bool:
@@ -194,6 +212,10 @@ class SimulatedBand:
     @property
     def measuring(self) -> bool:
         return self._measuring_s is not None
+
+    @property
+    def in_exercise(self) -> bool:
+        return self._exercise_s is not None
 
     async def connect(self, on_packet: OnPacket) -> str:
         self.connect_attempts += 1
@@ -225,28 +247,71 @@ class SimulatedBand:
         elif op == p.OP_MEASURE:
             if payload[2]:
                 self._measuring_s = 0.0
-                self._measure_for_s = int.from_bytes(payload[4:6], "little")
+                self._measure_for_s = max(30, int.from_bytes(payload[4:6], "little"))
+                self._measure_kind = payload[1]
             else:
                 self._measuring_s = None
             self._emit(p.frame(p.OP_MEASURE, payload[1]))
+            if payload[2] and self._wear_detection:
+                self._emit(p.frame(p.OP_WEAR, p.WearEvent.MEASUREMENT_STARTED, 0))
+                self._reported_worn = None
+        elif op == p.OP_WEAR:
+            self._wear_detection = bool(payload[1])
+            self._emit(p.frame(p.OP_WEAR, payload[1]))
+        elif op == p.OP_EXERCISE and self.exercise_supported:
+            action = payload[1]
+            if action == p.ExerciseAction.START:
+                if self._exercise_s is not None:
+                    self._emit(p.frame(p.OP_EXERCISE, 0))       # a mode is running already
+                else:
+                    self._exercise_s, self._exercise_paused = 0.0, False
+                    self._emit(p.frame(p.OP_EXERCISE, 1, 0x26, 0x12, 0x23))
+            elif action == p.ExerciseAction.END:
+                if self._exercise_s is None:
+                    self._emit(p.frame(p.OP_EXERCISE_ERROR))
+                else:
+                    self._exercise_s = None
+                    self._emit(p.frame(p.OP_EXERCISE, 1, payload[2]))
+            elif action in (p.ExerciseAction.PAUSE, p.ExerciseAction.RESUME):
+                self._exercise_paused = action == p.ExerciseAction.PAUSE
+                self._emit(p.frame(p.OP_EXERCISE, 1 if self._exercise_s is not None else 0))
 
     def real_time(self) -> bytes:
         on = self.worn
         t = self._measuring_s
         jitter = random.randint(-2, 2)
-        hr_ready = on and t is not None and t >= self.hr_after_s
-        spo2_ready = on and t is not None and t >= self.spo2_after_s
+        hr_ready = (on and t is not None and t >= self.hr_after_s
+                    and self._measure_kind == p.Measurement.HEART_RATE)
+        spo2_ready = (on and t is not None and t >= self.spo2_after_s
+                      and self._measure_kind == p.Measurement.SPO2
+                      and (self.spo2_in_exercise or self._exercise_s is None or self._exercise_paused))
+        if hr_ready:
+            self._last_hr = self.heart_rate_bpm + jitter
+        in_hr = t is not None and self._measure_kind == p.Measurement.HEART_RATE
         return p.real_time_packet(
             steps=self._steps,
-            heart_rate_bpm=self.heart_rate_bpm + jitter if hr_ready else 0,
+            # Live during a heart-rate measurement (0 until the sensor finds a
+            # pulse); at any other time, the last one, held.
+            heart_rate_bpm=(self._last_hr if hr_ready else 0) if in_hr else self._last_hr,
             spo2_percent=self.spo2_percent if spo2_ready else 0,
             skin_temp_c=self.skin_temp_c if on else 26.5,
         )
 
     def advance(self, dt_s: float) -> None:
         """One step of the band's own clock. The broadcast loop calls it; tests may too."""
+        if self._exercise_s is not None and not self._exercise_paused:
+            self._exercise_s += dt_s
+            self._steps += 2 if self.worn else 0
+            live = self.worn and self._exercise_s >= self.hr_after_s
+            hr = self.heart_rate_bpm + random.randint(-2, 2) if live else 0
+            if live:
+                self._last_hr = hr
+            self._emit(p.exercise_packet(heart_rate_bpm=hr, steps=self._steps))
         if self._measuring_s is None:
             return
+        if self._wear_detection and self._reported_worn != self.worn and self._measuring_s >= 2:
+            self._reported_worn = self.worn
+            self._emit(p.frame(p.OP_WEAR, p.WearEvent.CHANGED, 1 if self.worn else 0))
         self._measuring_s += dt_s
         if self._measuring_s > self._measure_for_s:
             self._measuring_s = None
@@ -259,6 +324,7 @@ class SimulatedBand:
         self.connected_address = None
         self.powered = False
         self._measuring_s = None
+        self._exercise_s = None
         if self._task is not None:
             self._task.cancel()
             self._task = None
@@ -267,6 +333,7 @@ class SimulatedBand:
         self._connected = False
         self.connected_address = None
         self._measuring_s = None
+        self._exercise_s = None
         if self._task is not None:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

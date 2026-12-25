@@ -142,6 +142,106 @@ def test_speed_change_flags_transition_steps_and_lengths_follow() -> None:
     assert statistics.median(s.step_length_m for s in late) == pytest.approx(4.0 / 3.6 * 0.6, rel=0.02)
 
 
+def walk_live(
+    parts: list[tuple[float, SimulatedBoard]], speed: SpeedTimeline, every_s: float = 0.2,
+) -> tuple[list[Step], list[tuple[float, dict[str, object]]]]:
+    """Walks through boards in turn, reading the live figures as the screen does."""
+    engine = GaitEngine(RATE, speed)
+    steps: list[Step] = []
+    lives: list[tuple[float, dict[str, object]]] = []
+    i = 0
+    next_read = 0.0
+    for until_s, board in parts:
+        while i < int(until_s * RATE):
+            tl, tr, _, _ = kg(board.sample(i))
+            steps += engine.feed(round(i * US / RATE), tl, tr)
+            t = i / RATE
+            if t >= next_read:
+                lives.append((t, engine.live()))
+                next_read += every_s
+            i += 1
+    return steps, lives
+
+
+def first_settled(lives: list[tuple[float, dict[str, object]]], key: str, target: float,
+                  after_s: float, rel: float = 0.05) -> float:
+    """When the live figure first came within `rel` of `target` after `after_s`."""
+    for t, live in lives:
+        value = live[key]
+        if t >= after_s and isinstance(value, float) and abs(value - target) <= rel * target:
+            return t
+    raise AssertionError(f"{key} never reached {target}")
+
+
+def test_a_speed_up_shows_within_two_steps_and_never_blanks() -> None:
+    # Reported on the rig: after a speed-up the figures took 3-5 s, 4-5 steps.
+    speed = SpeedTimeline()
+    speed.set(0, 2.0)
+    speed.set(20 * US, 3.0)
+    board = SimulatedBoard(rate_hz=RATE, cadence_spm=100.0)  # 0.6 s a step
+    _, lives = walk_live([(32.0, board)], speed)
+
+    settled = first_settled(lives, "step_length_m", 3.0 / 3.6 * 0.6, after_s=20.0)
+    assert settled - 20.0 <= 2 * 0.6 + 0.3
+    shown = [t for t, live in lives if live["step_length_m"] is not None]
+    assert all(live["step_length_m"] is not None for t, live in lives if t >= shown[0] + 1)
+
+
+def test_a_sudden_change_of_pace_at_the_same_belt_speed_shows_within_three_steps() -> None:
+    speed = constant(3.0)
+    slow = SimulatedBoard(rate_hz=RATE, cadence_spm=80.0)
+    quick = SimulatedBoard(rate_hz=RATE, cadence_spm=120.0)  # 0.5 s a step
+    steps, lives = walk_live([(20.0, slow), (32.0, quick)], speed)
+
+    settled = first_settled(lives, "cadence_spm", 120.0, after_s=20.0)
+    assert settled - 20.0 <= 3 * 0.5 + 0.3
+    late = [s for s in steps if s.t_us > 22 * US]
+    assert all(s.accepted for s in late)
+
+
+def uneven_walker(plan: list[tuple[float, float, float]]) -> list[tuple[float, float]]:
+    """Front cells (TL, TR) for a walker whose left and right steps differ.
+
+    `plan` is (until_s, left_step_s, right_step_s): load swings to the right foot
+    for one step, to the left for the next, each lasting its own time.
+    """
+    out: list[tuple[float, float]] = []
+    t, side, i = 0.0, "R", 0
+    for until_s, left_s, right_s in plan:
+        while t < until_s:
+            half = right_s if side == "R" else left_s
+            n = int(half * RATE)
+            sign = 1.0 if side == "R" else -1.0
+            for k in range(n):
+                d = sign * 8.0 * math.sin(math.pi * k / n)
+                out.append((20.0 - d / 2, 20.0 + d / 2))
+                i += 1
+            t += half
+            side = "L" if side == "R" else "R"
+    return out
+
+
+def test_one_leg_slowing_shows_within_two_of_its_steps() -> None:
+    # Seen on the rig: left steps went to 1.06 s while right stayed at 0.65 s.
+    # Judged against both feet, every left step was thrown out as odd, and step
+    # length came from the right foot alone for five steps.
+    speed = constant(2.0)
+    engine = GaitEngine(RATE, speed)
+    cells = uneven_walker([(20.0, 0.69, 0.69), (40.0, 1.06, 0.65)])
+    lefts: list[Step] = []
+    lives: list[tuple[float, dict[str, object]]] = []
+    for i, (tl, tr) in enumerate(cells):
+        for step in engine.feed(round(i * US / RATE), tl, tr):
+            if step.side == "L" and step.t_us > 20 * US:
+                lefts.append(step)
+            lives.append((step.t_us / US, engine.live()))
+
+    assert all(s.accepted for s in lefts[1:]), [s.reasons for s in lefts[:3]]
+    expected = 2.0 / 3.6 * (1.06 + 0.65) / 2
+    settled = first_settled(lives, "step_length_m", expected, after_s=20.0)
+    assert settled <= lefts[1].t_us / US + 0.01
+
+
 # ---- real recordings ---------------------------------------------------------
 
 # The Android app's repository, which keeps its original (misspelled) name:

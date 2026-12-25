@@ -15,6 +15,13 @@ See docs/design.md, section 6. In short:
 * Every step is checked (alternation, timing, signal strength, known speed) and
   graded high / medium / low / unavailable. Only high and medium count; nothing is
   shown until three have been accepted.
+* The live figures follow a change within a step or two (24 Dec 2026: they took
+  3-5 s, 4-5 steps, after a speed-up). Cadence comes from the latest stride and
+  the lengths from the latest left and right step, so a limp still cancels out;
+  a speed change no longer blanks them, the old figures stay up until
+  the first step at the new speed replaces them; and two steps in a row that
+  agree with each other but not with the recent median are a new pace, not two
+  odd steps. The session summary still uses every accepted step.
 
 Everything is in kilograms from the calibration in use, so every threshold means
 the same thing on every deck.
@@ -56,8 +63,18 @@ class GaitConfig:
     #: Lateral swing relative to this condition's own baseline.
     weak_fraction: float = 0.4
     medium_fraction: float = 0.6
-    rolling_steps: int = 8
-    rolling_strides: int = 4
+    #: The live figures: medians of this many recent steps and strides. One left
+    #: and one right step, and the one stride they make, so a limp cancels and a
+    #: change shows within two steps. The session summary uses every step.
+    rolling_steps: int = 2
+    rolling_strides: int = 1
+    #: How many recent steps set the refractory time, and how many of the same
+    #: foot's steps decide whether a step's timing is odd.
+    reference_steps: int = 6
+    side_reference_steps: int = 3
+    #: Accepted steps before anything is first shown in a session. After that
+    #: the figures stay up through a speed change and are replaced by the first
+    #: step at the new speed.
     min_steps_to_show: int = 3
     show_for_s: float = 3.0
     #: Flight phase: front load under this fraction of its recent peak, for this long.
@@ -137,7 +154,13 @@ class GaitEngine:
         #: Every plausible step, accepted or not: the reference for "is this step's timing odd?".
         #: Using accepted steps only would lock the engine out after a real cadence change --
         #: every new step would look odd, and odd steps would never update the reference.
-        self._recent_step_times: deque[float] = deque(maxlen=cfg.rolling_steps)
+        self._recent_step_times: deque[float] = deque(maxlen=cfg.reference_steps)
+        #: The same, per foot: a step is judged against the same foot's recent
+        #: steps. A patient whose left steps take 1.0 s and right steps 0.65 s is
+        #: walking steadily, not stumbling every other step (24 Dec 2026: judged
+        #: against both feet, every left step was thrown out).
+        self._side_step_times: dict[str, deque[float]] = {
+            "L": deque(maxlen=cfg.side_reference_steps), "R": deque(maxlen=cfg.side_reference_steps)}
         self._step_times: deque[float] = deque(maxlen=cfg.rolling_steps)
         self._step_lengths: deque[float] = deque(maxlen=cfg.rolling_steps)
         self._stride_lengths: deque[float] = deque(maxlen=cfg.rolling_strides)
@@ -145,6 +168,19 @@ class GaitEngine:
         self._amp_baseline: list[float] = []
         self._first_t: int | None = None
         self._last_accepted_t: int | None = None
+        #: The last step that keeps the figures on screen: accepted, or one that
+        #: straddled a speed change (the patient is walking; the speed moved).
+        self._last_kept_t: int | None = None
+        #: The figures shown so far are from before a speed or pace change: the
+        #: next accepted step replaces them rather than joining them.
+        self._replace_on_next = False
+        self._shown_once = False
+        #: The last step whose timing was far from its foot's recent median, kept
+        #: in case the next step is off the same way -- then both are a new pace.
+        self._odd: tuple[float, float | None, float | None, float | None, bool, str] | None = None
+        #: Each foot's last step, if it was odd: (step time, faster). Two odd steps
+        #: of the same foot in a row, agreeing, are that foot's new rhythm.
+        self._side_odd: dict[str, tuple[float, bool] | None] = {"L": None, "R": None}
         self._last_t = 0
         self._last_confidence: str | None = None
         self.condition_id = 1
@@ -159,13 +195,32 @@ class GaitEngine:
 
     def _restart_history(self) -> None:
         # A new speed legitimately changes cadence and length: never judge or display
-        # the new steps against the old ones.
+        # the new steps against the old ones. The old figures stay on screen until
+        # the first new step replaces them, so the display never blanks mid-walk.
         self._recent_step_times.clear()
-        self._step_times.clear()
-        self._step_lengths.clear()
-        self._stride_lengths.clear()
-        self._stride_times.clear()
+        for times in self._side_step_times.values():
+            times.clear()
+        self._side_odd = {"L": None, "R": None}
+        self._replace_on_next = True
         self._amp_baseline.clear()
+        self._odd = None
+
+    def _keep(self, step_time: float, step_length: float | None,
+              stride_time: float | None, stride_length: float | None) -> None:
+        """Adds one accepted step to the live figures."""
+        if self._replace_on_next:
+            self._replace_on_next = False
+            self._step_times.clear()
+            self._step_lengths.clear()
+            self._stride_lengths.clear()
+            self._stride_times.clear()
+        self._step_times.append(step_time)
+        if step_length is not None:
+            self._step_lengths.append(step_length)
+        if stride_length is not None:
+            self._stride_lengths.append(stride_length)
+        if stride_time is not None:
+            self._stride_times.append(stride_time)
 
     def feed(self, t_us: int, tl_kg: float, tr_kg: float) -> list[Step]:
         tl = self._lp_tl(tl_kg)
@@ -287,16 +342,43 @@ class GaitEngine:
             confidence = UNAVAILABLE
             reasons.append("belt speed not set")
         transition = self.speed.changed_between(previous.t_us, t_c)
+        pace_seed: tuple[float, float | None, float | None, float | None, bool, str] | None = None
+        own = self._side_step_times[side]
         if transition:
             reasons.append("speed changed during this step")
             self._restart_history()
-        elif len(self._recent_step_times) >= 3:
-            median = _median(self._recent_step_times, step_time)
+        elif len(own) >= 2:
+            median = _median(own, step_time)
             if abs(step_time - median) > cfg.median_tolerance * median:
-                confidence = _worst(confidence, LOW)
-                reasons.append("step time far from the recent median")
+                odd = self._odd
+                faster = step_time < median
+                mine = self._side_odd[side]
+                if (mine is not None and mine[1] == faster
+                        and abs(step_time - mine[0]) <= cfg.median_tolerance * mine[0]):
+                    # This foot, twice in a row, off the same way and agreeing:
+                    # its rhythm changed (one leg slowing, say). Judge it from now.
+                    own.clear()
+                    own.append(mine[0])
+                    self._side_odd[side] = None
+                elif odd is not None and odd[5] != side and odd[4] == faster:
+                    # Both feet in a row, off the same way: the patient changed
+                    # pace. Start again from these two steps instead of waiting
+                    # for the old median to wear off.
+                    pace_seed = odd
+                    self._restart_history()
+                    self._side_step_times[odd[5]].append(odd[0])
+                    self._recent_step_times.append(odd[0])
+                else:
+                    confidence = _worst(confidence, LOW)
+                    reasons.append("step time far from the recent median")
+                    self._odd = (step_time, step_length, stride_time, stride_length, faster, side)
+                    self._side_odd[side] = (step_time, faster)
+            else:
+                self._odd = None
+                self._side_odd[side] = None
         if not transition:
             self._recent_step_times.append(step_time)
+            self._side_step_times[side].append(step_time)
         baseline = _median(self._amp_baseline, self.amplitude) if len(self._amp_baseline) >= 3 else None
         if baseline:
             ratio = self.amplitude / baseline
@@ -328,17 +410,17 @@ class GaitEngine:
         self.counters.steps += 1
         self.counters.by_confidence[confidence] += 1
         self._last_confidence = confidence
+        if transition:
+            self._last_kept_t = t_c
         if step.accepted:
             self.counters.accepted += 1
-            self._step_times.append(step_time)
-            if step_length is not None:
-                self._step_lengths.append(step_length)
-            if stride_length is not None:
-                self._stride_lengths.append(stride_length)
-            if stride_time is not None:
-                self._stride_times.append(stride_time)
+            if pace_seed is not None:
+                # The first step of the new pace was held back as odd; it counts now.
+                self._keep(*pace_seed[:4])
+            self._keep(step_time, step_length, stride_time, stride_length)
             self._amp_baseline.append(self.amplitude)
             self._last_accepted_t = t_c
+            self._last_kept_t = t_c
         return [step]
 
     # ---- live metrics ----------------------------------------------------------
@@ -346,10 +428,14 @@ class GaitEngine:
     def live(self) -> dict[str, Any]:
         cfg = self.config
         recent = (
-            self._last_accepted_t is not None
-            and self._last_t - self._last_accepted_t <= cfg.show_for_s * US_PER_S
+            self._last_kept_t is not None
+            and self._last_t - self._last_kept_t <= cfg.show_for_s * US_PER_S
         )
-        show = recent and len(self._step_times) >= cfg.min_steps_to_show
+        enough = bool(self._step_times) and (
+            self._shown_once or self.counters.accepted >= cfg.min_steps_to_show)
+        show = recent and enough
+        if show:
+            self._shown_once = True
         # Cadence from stride time (two steps): unequal left and right steps -- a limp, or
         # a biased baseline -- cancel out, where a median of single steps would pick one side.
         if not show:

@@ -49,6 +49,13 @@ class GaitParams:
     #: Otherwise a belt slower than this pushes them forward on the deck, a
     #: faster one carries them back, until they settle where the two balance.
     preferred_kph: float = 0.0
+    #: How a real walker answers the belt, for testing self-pacing: they take
+    #: this long to change their own speed (0: at once)...
+    walker_lag_s: float = 0.0
+    #: ...partly match whatever the belt does (0: not at all, 1: entirely)...
+    walker_follow: float = 0.0
+    #: ...and are drawn back to their usual spot this hard, 1/s.
+    walker_spring_per_s: float = WALKER_SPRING_PER_S
 
     def update(self, **changes: Any) -> None:
         names = {f.name for f in fields(self)}
@@ -71,6 +78,8 @@ class GaitModel:
         self._next_side = "L"
         #: Where this walker is on the deck, fore-aft from home, m.
         self._pos = 0.0
+        #: The walker's own speed over the ground, m/s, when it lags.
+        self._walker_v: float | None = None
 
     def set(self, **changes: Any) -> dict[str, Any]:
         with self._lock:
@@ -99,7 +108,16 @@ class GaitModel:
                 # People walk at the speed they like, eased back the further
                 # ahead of their usual spot they get: a belt that is too slow
                 # leaves them standing forward, one too fast further back.
-                walker = p.preferred_kph / 3.6 - WALKER_SPRING_PER_S * self._pos
+                pref = p.preferred_kph / 3.6
+                wanted = ((1 - p.walker_follow) * pref + p.walker_follow * belt
+                          - p.walker_spring_per_s * self._pos)
+                if p.walker_lag_s > 0:
+                    if self._walker_v is None:
+                        self._walker_v = belt
+                    self._walker_v += (wanted - self._walker_v) * min(1.0, step / p.walker_lag_s)
+                    walker = self._walker_v
+                else:
+                    walker = wanted
                 self._pos = max(-0.25, min(0.25, self._pos + (walker - belt) * step))
             else:
                 self._pos = 0.0

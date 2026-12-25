@@ -1,0 +1,8 @@
+place,known_kg,x_cm,y_cm
+centre,20,0,0
+front left,20,-15,30
+front right,20,15,30
+back right,20,15,-30
+back left,20,-15,-30
+halfway front,20,0,15
+halfway right,20,10,0

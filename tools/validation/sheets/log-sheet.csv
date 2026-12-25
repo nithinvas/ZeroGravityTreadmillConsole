@@ -1,0 +1,60 @@
+take,person,speed_kph,offload_pct,camera_side,session_folder,video_file,true_belt_kph,notes
+1A,-,0,0,none,,,,Recording button: empty deck 60 s
+1B,-,3,0,none,,,,Session: empty belt running 60 s
+1C,-,0,0,none,,,,Recording button: weights at the centre
+1D,-,0,0,none,,,,Recording button: 20 kg at 7 places
+1E,-,0,0,none,,,,Recording button: 40 kg for 10 min
+2-1,-,1,0,tape,,,,"5 turns, nobody on the belt"
+2-3,-,3,0,tape,,,,"10 turns, nobody on the belt"
+2-5,-,5,0,tape,,,,"10 turns, nobody on the belt"
+2-8,-,8,0,tape,,,,"10 turns, nobody on the belt"
+2-3-person,T1,3,0,tape,,,,10 turns with a person walking
+2-5-person,T1,5,0,tape,,,,10 turns with a person walking
+3A-L,T1,3,0,L,,,,PILOT: stop here until analysed
+3A-R,T1,3,0,R,,,,PILOT: stop here until analysed
+3B-T1-2-L,T1,2,0,L,,,,45 s steady
+3B-T1-2-R,T1,2,0,R,,,,45 s steady
+3B-T1-5-L,T1,5,0,L,,,,45 s steady
+3B-T1-5-R,T1,5,0,R,,,,45 s steady
+3B-T2-2-L,T2,2,0,L,,,,45 s steady
+3B-T2-2-R,T2,2,0,R,,,,45 s steady
+3B-T2-3-L,T2,3,0,L,,,,45 s steady
+3B-T2-3-R,T2,3,0,R,,,,45 s steady
+3B-T2-5-L,T2,5,0,L,,,,45 s steady
+3B-T2-5-R,T2,5,0,R,,,,45 s steady
+3B-T3-2-L,T3,2,0,L,,,,45 s steady
+3B-T3-2-R,T3,2,0,R,,,,45 s steady
+3B-T3-3-L,T3,3,0,L,,,,45 s steady
+3B-T3-3-R,T3,3,0,R,,,,45 s steady
+3B-T3-5-L,T3,5,0,L,,,,45 s steady
+3B-T3-5-R,T3,5,0,R,,,,45 s steady
+3C-T1,T1,3,0,either,,,,5 min walk
+3C-T2,T2,3,0,either,,,,5 min walk
+3C-T3,T3,3,0,either,,,,5 min walk
+3D,T1,3,0,L,,,,one shoe on
+3E,T1,3,0,none,,,,weight limit 5 kg below usual peak
+3F,T2,8,0,L,,,,"confident runner, 30 s"
+4-T1,T1,3,0-20-40-50-70-50-40-20-0,if visible,,,,stand 20 s then walk 1 min at each
+4-T2,T2,3,0-20-40-50-70-50-40-20-0,if visible,,,,stand 20 s then walk 1 min at each
+4-T3,T3,3,0-20-40-50-70-50-40-20-0,if visible,,,,stand 20 s then walk 1 min at each
+5COP-T1-1,T1,3,0,behind,,,,COP test
+5SPEED-T1-1,T1,,0,none,,,,comfortable speed test
+5COP-T1-2,T1,3,0,behind,,,,COP test
+5SPEED-T1-2,T1,,0,none,,,,comfortable speed test
+5COP-T2-1,T2,3,0,behind,,,,COP test
+5SPEED-T2-1,T2,,0,none,,,,comfortable speed test
+5COP-T2-2,T2,3,0,behind,,,,COP test
+5SPEED-T2-2,T2,,0,none,,,,comfortable speed test
+5COP-T3-1,T3,3,0,behind,,,,COP test
+5SPEED-T3-1,T3,,0,none,,,,comfortable speed test
+5COP-T3-2,T3,3,0,behind,,,,COP test
+5SPEED-T3-2,T3,,0,none,,,,comfortable speed test
+6-T1,T1,3,0,none,,,,vitals; can be done with 3C
+6-T2,T2,3,0,none,,,,vitals; can be done with 3C
+6-T3,T3,3,0,none,,,,vitals; can be done with 3C
+7A,T1,,0,none,,,,hold the handrail
+7B,T1,,0,none,,,,shuffle at 1 km/h
+7C,T1,,0,none,,,,stand still
+7D,T1,,0,none,,,,step off mid-session
+7E,T1,,0,none,,,,take the band off
+7F,T1,,0,none,,,,change speed 2-4-3

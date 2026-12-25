@@ -43,7 +43,7 @@ export function WeightBearingPanel({ wb, compact = false }: {
       {wb.quality === "combined" ? (
         <>
           <div className="prod-wb-legs">
-            <Leg label="Both legs" kg={wb.combined_kg} pct={wb.combined_pct_bw}
+            <Leg label="Peak load · both legs" kg={wb.combined_kg} pct={wb.combined_pct_bw}
                  limit={null} wide />
           </div>
           <p className="muted" style={{ fontSize: 12, margin: "8px 0 0" }}>{wb.reason}</p>
@@ -51,9 +51,12 @@ export function WeightBearingPanel({ wb, compact = false }: {
       ) : (
         <>
           <div className="prod-wb-legs">
-            <Leg label="Left leg" kg={wb.left_kg} pct={wb.left_pct_bw} limit={wb.limit_kg} />
-            <Leg label="Right leg" kg={wb.right_kg} pct={wb.right_pct_bw} limit={wb.limit_kg} />
+            <Leg label="Peak load · left leg" kg={wb.left_kg} pct={wb.left_pct_bw} limit={wb.limit_kg} />
+            <Leg label="Peak load · right leg" kg={wb.right_kg} pct={wb.right_pct_bw} limit={wb.limit_kg} />
           </div>
+          <p className="muted" style={{ fontSize: 12, margin: "8px 0 0" }}>
+            Highest load each step, typical of the last 10 steps.
+          </p>
           {wb.reason && (
             <p className="muted" style={{ fontSize: 12, margin: "8px 0 0" }}>{wb.reason}</p>
           )}

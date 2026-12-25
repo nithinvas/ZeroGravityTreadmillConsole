@@ -6,6 +6,7 @@ The solver tests are ported from the mobile app's DeckCalibrationSolverTest.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -175,6 +176,80 @@ def test_weight_is_clamped_at_zero_and_marked_stable() -> None:
 
     assert weight is not None
     assert weight["live_kg"] == 0.0 and weight["stable"] is True
+
+
+def feed_with_hum(
+    weighing: Weighing, values: tuple[int, int, int, int], seconds: float,
+    hum_counts: float, start_s: float = 0.0, rate: float = 976.5625, mains_hz: float = 50.0,
+) -> None:
+    """Like `feed`, with mains hum on every cell, as the rig's wiring picks it up."""
+    n = int(seconds * rate)
+    for i in range(n):
+        t_s = start_s + i / rate
+        hum = hum_counts * math.sin(2 * math.pi * mains_hz * t_s)
+        weighing.add(int(t_s * 1e6), tuple(int(v + hum) for v in values))  # type: ignore[arg-type]
+
+
+RIG_PROFILE = CalibrationProfile((0, 0, 0, 0), (8_700,) * 4, Method.MANUAL)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("mains_hz", [50.0, 60.0])
+def test_mains_hum_does_not_move_the_weight_or_keep_it_settling(mains_hz: float) -> None:
+    # About 0.5 kg of hum on each cell, as measured on the rig's empty deck: judged
+    # sample by sample, that never read "stable" and the live figure jumped.
+    w = Weighing()
+    feed_with_hum(w, (0, 0, 0, 0), 2.5, hum_counts=6_000, mains_hz=mains_hz)
+    weight = w.weight(RIG_PROFILE)
+
+    assert weight is not None
+    assert weight["stable"] is True
+    assert weight["std_kg"] < 0.05
+    assert all(abs(c) < 0.05 for c in weight["cells_kg"])  # type: ignore[union-attr]
+    capture = w.capture()
+    assert capture is not None and capture.stable
+
+
+def test_a_person_stepping_on_still_shows_through_the_hum() -> None:
+    w = Weighing()
+    feed_with_hum(w, (0, 0, 0, 0), 2.0, hum_counts=6_000)
+    per_cell = 8_700 * 70 // 4  # 70 kg spread over the four corners
+    feed_with_hum(w, (per_cell,) * 4, 0.5, hum_counts=6_000, start_s=2.0)
+    weight = w.weight(RIG_PROFILE)
+
+    assert weight is not None
+    assert abs(weight["live_kg"] - 70.0) < 0.1  # type: ignore[operator]
+    assert weight["stable"] is False  # still settling: the window holds both
+    capture = w.capture()
+    assert capture is not None and not capture.stable
+
+    feed_with_hum(w, (per_cell,) * 4, 2.5, hum_counts=6_000, start_s=2.5)
+    weight = w.weight(RIG_PROFILE)
+    assert weight is not None
+    assert weight["stable"] is True and abs(weight["average_kg"] - 70.0) < 0.1  # type: ignore[operator]
+
+
+def test_the_weight_shown_holds_still_while_a_person_only_sways() -> None:
+    w = Weighing()
+    per_cell = 8_700 * 60 // 4
+    feed_with_hum(w, (per_cell,) * 4, 2.5, hum_counts=6_000)
+    first = w.weight(RIG_PROFILE)
+    assert first is not None and first["stable"] is True
+    held = first["held_kg"]
+    assert held == 60.0
+
+    # Swaying: the average moves by 0.2 kg either way, the figure does not.
+    t = 2.5
+    for wobble_kg in (0.2, -0.2, 0.15, -0.1):
+        feed_with_hum(w, (per_cell + int(8_700 * wobble_kg / 4),) * 4, 2.5,
+                      hum_counts=6_000, start_s=t)
+        t += 2.5
+        weight = w.weight(RIG_PROFILE)
+        assert weight is not None and weight["held_kg"] == held
+
+    # Someone heavier steps on: it follows at once, without waiting to settle.
+    feed_with_hum(w, (per_cell + 8_700 * 5 // 4,) * 4, 0.3, hum_counts=6_000, start_s=t)
+    weight = w.weight(RIG_PROFILE)
+    assert weight is not None and weight["held_kg"] != held
 
 
 # ---- default coefficients file -------------------------------------------

@@ -39,9 +39,11 @@ from typing import Any
 MIN_SEPARATION = 0.25
 
 #: Enough steps to say anything at all, and how many to average over. Medians,
-#: so one stumble does not move the reported figure.
+#: so one stumble does not move the reported figure. Ten steps (five a leg)
+#: rather than twenty, so the live figure follows a change in about ten steps;
+#: the session summary uses every step.
 MIN_STEPS = 6
-WINDOW_STEPS = 20
+WINDOW_STEPS = 10
 
 #: A step's peak must clear this fraction of body weight to be a real stance
 #: rather than a toe brushing the deck.

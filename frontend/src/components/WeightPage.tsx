@@ -42,10 +42,11 @@ export function WeightPage({ snapshot, onCalibrate }: { snapshot: Snapshot; onCa
       <section className="panel weight-hero">
         <h2>Live weight</h2>
         <div className="weight-value" data-testid="live-weight">
-          {fmtNum(weight.live_kg, 2)} <span>kg</span>
+          {fmtNum(weight.held_kg ?? weight.average_kg, 1)} <span>kg</span>
         </div>
         <div className="weight-average">
           2-second average <strong>{fmtNum(weight.average_kg, 2)} kg</strong>
+          {" · "}last 0.1 s <strong>{fmtNum(weight.live_kg, 2)} kg</strong>
         </div>
         <div className={`badge ${weight.stable ? "badge-ok" : "badge-wait"}`}>
           {weight.stable ? "Stable reading" : "Settling…"}

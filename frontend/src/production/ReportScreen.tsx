@@ -5,9 +5,11 @@ import { fmtDuration, fmtNum } from "../format";
 import type { SessionReport, Spread } from "../types";
 import { FootForceChart } from "./components/FootForceChart";
 import { WeightBearingReport } from "./components/WeightBearingReport";
+import { TimingTable } from "./GaitPanel";
 import { mmss } from "./OperationPanel";
 import { FitChart, FitList, useBoxSize } from "./fit";
 import { CopResult } from "./cop/CopResult";
+import { GameReport } from "./games/GameReport";
 import { PaceReport } from "./PaceTestPanel";
 
 /**
@@ -16,7 +18,7 @@ import { PaceReport } from "./PaceTestPanel";
  * The score at the top is a summary, not a measurement — it is spelled out
  * underneath so nobody treats an orange 74 as a diagnosis.
  */
-type ReportTab = "overview" | "charts" | "load" | "feet" | "deck" | "cop";
+type ReportTab = "overview" | "charts" | "timing" | "load" | "feet" | "deck" | "cop";
 
 export function ReportScreen({ id, onDone }: { id: string; onDone: () => void }) {
   const [tab, setTab] = useState<ReportTab>("overview");
@@ -75,10 +77,13 @@ export function ReportScreen({ id, onDone }: { id: string; onDone: () => void })
 
       {report.pace_test && <PaceReport saved={report.pace_test} />}
 
+      {report.game && <GameReport saved={report.game} patientId={meta.details.patient_id} sessionId={meta.id} />}
+
       {summary?.operation && <OperationTiles op={summary.operation} />}
 
       <div className="prod-tabs" style={{ margin: 0, flex: "none" }}>
-        {([["overview", "Overview"], ["charts", "Cadence & step length"], ["load", "Weight bearing"],
+        {([["overview", "Overview"], ["charts", "Cadence & step length"], ["timing", "Step timing"],
+           ["load", "Weight bearing"],
            ["feet", "Left / right load"], ["deck", "Load on the deck"],
            ...(copTests.length ? [["cop", "COP test"]] : [])] as [ReportTab, string][]).map(([k, label]) => (
           <button key={k} className={`prod-tab${tab === k ? " on" : ""}`} onClick={() => setTab(k)}>{label}</button>
@@ -129,6 +134,17 @@ export function ReportScreen({ id, onDone }: { id: string; onDone: () => void })
               <FitChart yLabel="m" markers={markers}
                 series={[{ name: "per step", colour: "#19e5a5", dots: true, points: stepLength }]} />
             </div>
+          </div>
+        )}
+
+        {tab === "timing" && (
+          <div style={{ overflow: "auto", minHeight: 0, maxWidth: 760 }}>
+            <TimingTable
+              timing={summary?.timing ?? { available: false, reason: "Not measured in this session: recorded before step timing was added." }}
+              basis={summary?.timing?.available
+                ? `median of ${summary.timing.strides} ${summary.timing.running ? "running " : ""}strides${
+                  !summary.timing.running && summary.timing.running_strides ? ", running strides left out" : ""}`
+                : undefined} />
           </div>
         )}
 
@@ -266,8 +282,9 @@ function Figure({ label, value }: { label: string; value: string }) {
 }
 
 /** Calories, belt distance, pace, and pain and effort across the session. */
-function OperationTiles({ op }: { op: NonNullable<SessionReport["summary"]>["operation"] & object }) {
+export function OperationTiles({ op }: { op: NonNullable<SessionReport["summary"]>["operation"] & object }) {
   const pace = op.average_speed_kph && op.average_speed_kph >= 0.5 ? 60 / op.average_speed_kph : null;
+  const v = op.vitals;
   const pain = op.pain_start === null ? "—"
     : `${op.pain_start} → ${op.pain_peak} → ${op.pain_end}`;
   return (
@@ -277,6 +294,11 @@ function OperationTiles({ op }: { op: NonNullable<SessionReport["summary"]>["ope
       <Tile label="Average pace" value={pace === null ? "—" : `${mmss(pace * 60)} /km`} />
       <Tile label="Pain start → peak → end" value={pain} tone={op.pain_peak !== null && op.pain_peak >= 7 ? "warn" : ""} />
       <Tile label="Peak effort" value={op.effort_peak === null ? "—" : `${op.effort_peak} / 10`} />
+      <Tile label="Heart rate avg · max"
+            value={v?.heart_rate_mean == null ? "—"
+              : `${fmtNum(v.heart_rate_mean, 0)} · ${v.heart_rate_max ?? "—"} bpm`} />
+      <Tile label="Resting SpO₂" value={v?.resting_spo2_percent == null ? "—" : `${v.resting_spo2_percent} %`}
+            tone={v?.resting_spo2_percent != null && v.resting_spo2_percent < 92 ? "warn" : ""} />
     </div>
   );
 }

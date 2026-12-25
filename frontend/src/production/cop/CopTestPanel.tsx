@@ -93,7 +93,7 @@ export function CopTestPanel({ sessionId, file }: { sessionId: string; file: (na
       {live?.state === "recording" && (
         <div className="cop-live-grid">
           <div className="prod-card">
-            {live.plot ? <ButterflyPlot plot={live.plot} height={380} showCrossings={false} />
+            {live.plot ? <ButterflyPlot plot={live.plot} height={520} showCrossings={false} />
               : <div className="muted" style={{ padding: 40, textAlign: "center" }}>Waiting for steps…</div>}
             {live.plot && <StepStrip steps={live.plot.steps} />}
           </div>

@@ -28,23 +28,23 @@ function open(snapshot: Snapshot | null) {
 }
 
 describe("the landing screen", () => {
-  it("offers three tiles, in this order, and a way to just start", () => {
+  it("offers four tiles, in this order, and a way to just start", () => {
     // Treadmill Settings is a technician's door, not one of a therapist's
-    // three jobs, so it is the gear beside START rather than a fourth tile.
+    // jobs, so it is the gear beside START rather than another tile.
     const { container } = render(<LandingScreen snapshot={ready} onGo={vi.fn()}
       onQuickStart={vi.fn()} onStopEverything={vi.fn()} />);
     const titles = [...container.querySelectorAll(".prod-tile strong")].map((e) => e.textContent);
-    expect(titles).toEqual(["New Session", "Assessments", "Patients"]);
+    expect(titles).toEqual(["New Session", "Assessments", "Games", "Patients"]);
     expect(screen.getByRole("button", { name: /START/ })).toBeTruthy();
   });
 
   it("asks nobody to sign in: every tile goes straight through", () => {
     const h = open(ready);
     expect(screen.queryByText(/Sign in/i)).toBeNull();
-    for (const title of ["New Session", "Assessments", "Patients"]) {
+    for (const title of ["New Session", "Assessments", "Games", "Patients"]) {
       fireEvent.click(screen.getByText(title));
     }
-    expect(h.onGo.mock.calls.map((c) => c[0])).toEqual(["new-session", "assessments", "patients"]);
+    expect(h.onGo.mock.calls.map((c) => c[0])).toEqual(["new-session", "assessments", "games", "patients"]);
   });
 
   it("says what the quick start costs, on the button itself", () => {
@@ -98,7 +98,7 @@ describe("the landing screen's icons", () => {
   it("draws every icon rather than relying on a font having the character", () => {
     const { container } = render(<LandingScreen snapshot={ready} onGo={vi.fn()}
       onQuickStart={vi.fn()} onStopEverything={vi.fn()} />);
-    expect(container.querySelectorAll("svg[data-icon]").length).toBe(5);   // 3 tiles, stop, gear
+    expect(container.querySelectorAll("svg[data-icon]").length).toBe(6);   // 4 tiles, stop, gear
     expect(container.textContent).not.toMatch(/[＋⏻⌕▤☺✸]/);
   });
 });

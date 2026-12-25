@@ -6,10 +6,13 @@ import { PaceReport, PaceTestPanel } from "./PaceTestPanel";
 import { TestBeltBar } from "./SessionScreen";
 
 const base: PaceTestLive = {
-  state: "finding", limit_kph: 5, belt_kph: 2, steps: 120, warmup_left_s: 0, warmup_restarted: false,
+  state: "finding", limit_kph: 5, auto: false, paused: false, action: null, belt_kph: 2, warmup_s: 5,
+  steps: 120, warmup_left_s: 0, warmup_restarted: false,
   settling: false, measured_steps: 10, needed_steps: 8, wants_kph: 2.4, suggestion: null,
-  matched_s: null, match_needed_s: 20, result: null, warning: null, last: null, saved: false,
+  matched_s: null, match_needed_s: 20, steady_s: null, steady_needed_s: 30,
+  result: null, warning: null, last: null, saved: false, pos_m: null, zone_back_m: 0.06, zone_front_m: 0.1, at_start: false,
 };
+const auto: PaceTestLive = { ...base, auto: true, wants_kph: 2.6, steady_s: 4 };
 
 function serve(live: PaceTestLive) {
   const posts: { url: string; body: unknown }[] = [];
@@ -22,18 +25,104 @@ function serve(live: PaceTestLive) {
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe("the comfortable speed test", () => {
-  it("counts down the warm-up and suggests nothing yet", async () => {
-    serve({ ...base, state: "warmup", warmup_left_s: 42 });
+describe("the comfortable speed test, automatic", () => {
+  it("says the belt is speeding up because the walker is ahead of the line", async () => {
+    serve({ ...auto, action: "faster", pos_m: 0.15 });
     render(<PaceTestPanel />);
-    expect(await screen.findByText("Warm-up: 0:42 left")).toBeInTheDocument();
+    expect(await screen.findByText("Speeding up")).toBeInTheDocument();
+    expect(screen.getByText(/walker is ahead of the centre line/)).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Walker position: ahead of the line" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Apply/ })).toBeNull();
   });
 
-  it("says when a speed change restarted the warm-up", async () => {
-    serve({ ...base, state: "warmup", warmup_left_s: 60, warmup_restarted: true });
+  it("counts toward the result while the speed holds", async () => {
+    serve({ ...auto, action: "holding", steady_s: 20 });
     render(<PaceTestPanel />);
-    expect(await screen.findByText(/warm-up started again/)).toBeInTheDocument();
+    expect(await screen.findByText("Holding this speed")).toBeInTheDocument();
+    expect(screen.getByText(/10 s to go/)).toBeInTheDocument();
+  });
+
+  it("after a speed change by hand, offers to resume", async () => {
+    const posts = serve({ ...auto, paused: true });
+    render(<PaceTestPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Resume automatic" }));
+    await waitFor(() => expect(posts).toEqual([
+      { url: "/api/sessions/current/pace-test/mode", body: { auto: true } },
+    ]));
+  });
+
+  it("can switch to suggestions only", async () => {
+    const posts = serve({ ...auto, action: "holding" });
+    render(<PaceTestPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Switch to suggestions only" }));
+    await waitFor(() => expect(posts[0]).toEqual(
+      { url: "/api/sessions/current/pace-test/mode", body: { auto: false } }));
+  });
+
+  it("says it never starts a stopped belt", async () => {
+    serve({ ...auto, belt_kph: null });
+    render(<PaceTestPanel />);
+    expect(await screen.findByText("The belt is stopped")).toBeInTheDocument();
+  });
+
+  it("shows the belt's speed big", async () => {
+    serve({ ...auto, action: "holding", belt_kph: 3.7 });
+    render(<PaceTestPanel />);
+    expect(await screen.findByLabelText("Belt speed 3.7 km/h")).toBeInTheDocument();
+  });
+
+  it("asks the walker to step ahead while still at the start speed", async () => {
+    serve({ ...auto, action: "holding", at_start: true, steady_needed_s: 45, pos_m: 0.02 });
+    render(<PaceTestPanel />);
+    expect(await screen.findByText("Step ahead of the line to start")).toBeInTheDocument();
+    expect(screen.getByText(/for 45 seconds makes it the comfortable speed/)).toBeInTheDocument();
+  });
+
+  it("counts a walker 8 cm ahead as on the line: the zone is wider in front", async () => {
+    serve({ ...auto, action: "holding", pos_m: 0.08 });
+    render(<PaceTestPanel />);
+    expect(await screen.findByRole("img", { name: "Walker position: on the line" })).toBeInTheDocument();
+  });
+
+  it("says when the result is in, so the screen can drop Cancel", async () => {
+    serve({ ...auto, state: "found", result: { kph: 4.3, capped: false, estimate_kph: 4.3,
+                                              offload_percent: 0, found_at_s: 90, how: "steady" } });
+    const onFound = vi.fn();
+    render(<PaceTestPanel onFound={onFound} />);
+    await waitFor(() => expect(onFound).toHaveBeenLastCalledWith(true));
+  });
+
+  it("tells the walker how to steer", async () => {
+    serve(auto);
+    render(<PaceTestPanel />);
+    expect(await screen.findByText(/step ahead of the centre line to go/)).toBeInTheDocument();
+  });
+
+  it("shows the walker on the line inside the still zone", async () => {
+    serve({ ...auto, action: "holding", pos_m: 0.03 });
+    render(<PaceTestPanel />);
+    expect(await screen.findByRole("img", { name: "Walker position: on the line" })).toBeInTheDocument();
+  });
+});
+
+describe("the comfortable speed test", () => {
+  it("asks the walker to walk naturally when only suggesting", async () => {
+    serve(base);
+    render(<PaceTestPanel />);
+    expect(await screen.findByText(/Don't try to push/)).toBeInTheDocument();
+  });
+
+  it("takes a few seconds to start and suggests nothing yet", async () => {
+    serve({ ...base, state: "warmup", warmup_left_s: 3 });
+    render(<PaceTestPanel />);
+    expect(await screen.findByText("Starting in 3 s")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Apply/ })).toBeNull();
+  });
+
+  it("says when a speed change restarted the start", async () => {
+    serve({ ...base, state: "warmup", warmup_left_s: 5, warmup_restarted: true });
+    render(<PaceTestPanel />);
+    expect(await screen.findByText(/it is starting again/)).toBeInTheDocument();
   });
 
   it("offers a faster speed, and Apply sends exactly that", async () => {

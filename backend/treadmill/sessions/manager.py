@@ -24,6 +24,7 @@ import sqlite3
 import time
 import uuid
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, TextIO
@@ -32,12 +33,17 @@ from treadmill import __version__
 from treadmill import db as db_module
 from treadmill.calibration.profile import CalibrationProfile
 from treadmill.cop.runner import load_parts
+from treadmill.deck import DEFAULT_WIDTH_M
 from treadmill.device.base import Transfer
 from treadmill.gait.decompose import StreamingDecomposer
 from treadmill.gait.engine import GaitEngine, Step
 from treadmill.gait.pace import load as load_pace
+from treadmill.gait.share import BalanceTracker
 from treadmill.gait.speed import SpeedTimeline
+from treadmill.gait.timing import GaitTiming
 from treadmill.gait.weightbearing import WeightBearingTracker
+from treadmill.games.balance import GAMES, LEVEL_BAND
+from treadmill.games.balance import load as load_game
 from treadmill.logs import get_logger, log_event
 from treadmill.processor import Sample
 from treadmill.protocol.constants import USB_PRODUCT_ID, USB_VENDOR_ID, Protocol
@@ -77,7 +83,7 @@ ACTIVITIES = ("walk", "jog", "run")
 #: What a session is for. Therapy is walking as treatment; an assessment
 #: measures how someone walks and treats nothing, so its record is listed, shown
 #: and compared apart from the therapy sessions.
-KINDS = ("therapy", "cop-test", "pace-test")
+KINDS = ("therapy", "cop-test", "pace-test", "game")
 #: Pain is the Numeric Pain Rating Scale, effort the Borg CR10; both 0-10.
 RATING_KINDS = ("pain", "effort")
 #: One lap of a standard running track, for the "laps" figure.
@@ -112,8 +118,14 @@ class SessionDetails:
     start_incline_percent: float | None = None
     #: Pain before starting, 0-10 (Numeric Pain Rating Scale), if asked.
     baseline_pain: int | None = None
-    #: One of KINDS: a therapy session, or an assessment.
+    #: One of KINDS: a therapy session, an assessment, or a game.
     kind: str = "therapy"
+    #: For a game session: which game, the split it aims for (share of weight
+    #: on the right foot), its level and how long it runs.
+    game: str | None = None
+    game_target_right: float = 0.5
+    game_level: int = 1
+    game_duration_s: float | None = None
 
     def __post_init__(self) -> None:
         if not self.patient_name.strip() and not self.patient_id.strip():
@@ -128,6 +140,15 @@ class SessionDetails:
             raise ValueError("Pain is scored 0 to 10.")
         if self.kind not in KINDS:
             raise ValueError(f"A session is one of {', '.join(KINDS)}.")
+        if self.kind == "game":
+            if self.game not in GAMES:
+                raise ValueError(f"A game session plays one of {', '.join(GAMES)}.")
+            if self.game_level not in LEVEL_BAND:
+                raise ValueError("The game level is 1, 2 or 3.")
+            if not 0.2 <= self.game_target_right <= 0.8:
+                raise ValueError("The target split is between 20/80 and 80/20.")
+            if self.game_duration_s is not None and not 30 <= self.game_duration_s <= 1800:
+                raise ValueError("A game runs between 30 seconds and 30 minutes.")
 
 
 class VitalsStats:
@@ -137,6 +158,9 @@ class VitalsStats:
         self.hr: list[int] = []
         self.spo2: list[int] = []
         self.temp: list[float] = []
+        #: The SpO2 measured at rest while the patient was set up: the band
+        #: cannot measure it alongside heart rate, so the session has no other.
+        self.resting_spo2: int | None = None
 
     def add(self, hr: int | None, spo2: int | None, temp: float | None) -> None:
         if hr is not None:
@@ -147,16 +171,15 @@ class VitalsStats:
             self.temp.append(float(temp))
 
     def summary(self) -> dict[str, Any] | None:
-        if not (self.hr or self.spo2 or self.temp):
+        if not (self.hr or self.spo2 or self.temp or self.resting_spo2 is not None):
             return None
-        def mean(xs: list[float]) -> float | None:
+        def mean(xs: Sequence[float]) -> float | None:
             return round(sum(xs) / len(xs), 1) if xs else None
         return {
             "heart_rate_mean": mean(self.hr),
             "heart_rate_min": min(self.hr) if self.hr else None,
             "heart_rate_max": max(self.hr) if self.hr else None,
-            "spo2_mean": mean(self.spo2),
-            "spo2_min": min(self.spo2) if self.spo2 else None,
+            "resting_spo2_percent": self.resting_spo2,
             "skin_temp_mean": mean(self.temp),
             "readings": max(len(self.hr), len(self.spo2), len(self.temp)),
         }
@@ -203,6 +226,8 @@ class ActiveSession:
         self._trace_csv = csv.writer(self._trace_file)
         self._trace_csv.writerow(("time_s", "tl_kg", "tr_kg", "br_kg", "bl_kg", "total_kg"))
         self.feet = StreamingDecomposer()
+        # Stance, swing and support times, from the same per-foot split.
+        self.timing = GaitTiming()
         #: Load-cell spacing this session was recorded with (Settings → COP).
         self.deck: dict[str, Any] | None = None
         # Body weight comes from the record, never from the deck: a patient on
@@ -213,6 +238,8 @@ class ActiveSession:
             body_weight_kg=details.body_weight_kg,
             limit_kg=details.weight_bearing_limit_kg,
         )
+        #: Left/right share of the weight; the deck's real width arrives in set_deck.
+        self.balance = BalanceTracker(DEFAULT_WIDTH_M)
         self._feet_file: TextIO = open(directory / "feet.csv", "w", newline="", encoding="utf-8")  # noqa: SIM115
         self._feet_csv = csv.writer(self._feet_file)
         self._feet_csv.writerow(("time_s", "left_kg", "right_kg", "total_kg", "phase", "confidence"))
@@ -272,6 +299,7 @@ class ActiveSession:
         # unavailable for that stretch rather than computed from a stale speed.
         self.speed.set(self.last_us, speed_kph)
         self.engine.set_condition(condition_id)
+        self.timing.restart()
         self._write_meta("recording")
         return condition
 
@@ -302,6 +330,9 @@ class ActiveSession:
         if hr is None and spo2 is None and temp is None:
             return
         self.vitals_stats.add(hr, spo2, temp)
+        if spo2 is not None and self.vitals_stats.resting_spo2 is None:
+            # The onboarding's reading, finishing just after Start.
+            self.vitals_stats.resting_spo2 = int(spo2)
         t_s = round(time.monotonic() - self.started_monotonic, 1)
         with (self.directory / "vitals.csv").open("a", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
@@ -429,6 +460,7 @@ class ActiveSession:
             new_steps += fresh
             secs = (sample.t_us - self.start_us) / US_PER_S
             self.weight_bearing.on_sample(secs, sum(cells))
+            self.balance.add(sample.t_us, cells)
             for st in fresh:
                 self.weight_bearing.on_step((st.t_us - self.start_us) / US_PER_S, st.side)
             self._decompose(sample.t_us, cells)
@@ -465,6 +497,7 @@ class ActiveSession:
         settled, so it is written once and never revised.
         """
         for foot in self.feet.push((t_us - self.start_us) / US_PER_S, cells):
+            self.timing.on_sample(foot.t, foot.phase.value)     # every settled sample, full rate
             if t_us < self._feet_next:
                 continue
             self._feet_next = t_us + FEET_INTERVAL_US
@@ -499,6 +532,9 @@ class ActiveSession:
             # draws these; the report reads the same rows back from feet.csv, so
             # the two cannot disagree.
             "weight_bearing": self.weight_bearing.state().as_dict(),
+            "balance": self.balance.live(),
+            "timing": self.timing.live(
+                self.feet.reason if self.feet.quality.value == "unusable" else None),
             "feet": {
                 "quality": self.feet.quality.value,
                 "reason": self.feet.reason,
@@ -514,6 +550,7 @@ class ActiveSession:
         # Whatever the decomposer was still holding back is resolvable now that
         # the walk has stopped, so the record keeps the last stride too.
         for foot in self.feet.flush():
+            self.timing.on_sample(foot.t, foot.phase.value)
             row = foot.as_dict()
             self._feet_csv.writerow([
                 row["t"], row["left"], row["right"], row["total"],
@@ -523,9 +560,24 @@ class ActiveSession:
         self.weight_bearing.finish((self.last_us - self.start_us) / US_PER_S)
         summary = summarize(self.steps, self.conditions)
         summary["weight_bearing"] = self.weight_bearing.summary()
+        summary["balance"] = self.balance.summary()
+        summary["timing"] = self.timing.summary()
+        self._write_strides()
         summary["operation"] = self._operation_summary()
         (self.directory / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         return self._write_meta(status, closing_notes)
+
+    def _write_strides(self) -> None:
+        """Every stride the timing kept, for the record and any later analysis."""
+        rows = self.timing.rows()
+        with open(self.directory / "strides.csv", "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["side", "contact_t", "stance_s", "swing_s", "stride_s",
+                        "single_support_s", "double_support_s", "running"])
+            for r in rows:
+                w.writerow([r["side"], r["contact_t"], round(r["stance_s"], 4), round(r["swing_s"], 4),
+                            round(r["stride_s"], 4), round(r["single_support_s"], 4),
+                            round(r["double_support_s"], 4), int(r["running"])])
 
     def _close_raw(self) -> None:
         if self._raw is not None:
@@ -537,6 +589,7 @@ class ActiveSession:
         """Use the machine's load-cell spacing. Called before any sample arrives."""
         self.deck = {"length_m": length_m, "width_m": width_m}
         self.feet = StreamingDecomposer(deck_length_m=length_m, deck_width_m=width_m)
+        self.balance = BalanceTracker(width_m)
         self._write_meta("recording")
 
     def _write_meta(self, status: str, closing_notes: str = "") -> dict[str, Any]:
@@ -694,7 +747,8 @@ class SessionManager:
         feet = _read_feet(directory / "feet.csv")
         cop_tests = load_parts(directory)
         return {"meta": meta, "summary": summary, "steps": steps, "trace": trace, "feet": feet,
-                "cop_tests": cop_tests, "pace_test": load_pace(directory)}
+                "cop_tests": cop_tests, "pace_test": load_pace(directory),
+                "game": load_game(directory)}
 
     def cop_history(self, patient_id: str, exclude: str | None = None, limit: int = 100
                     ) -> list[dict[str, Any]]:
@@ -736,6 +790,25 @@ class SessionManager:
                             "kph": (saved.get("result") or {}).get("kph"),
                             "offload_percent": (saved.get("result") or {}).get("offload_percent")})
         out.sort(key=lambda p: p.get("started_at") or "")
+        return out
+
+    def game_history(self, patient_id: str, exclude: str | None = None, limit: int = 100
+                     ) -> list[dict[str, Any]]:
+        """Every saved game of one patient, oldest first."""
+        if not patient_id:
+            return []
+        out: list[dict[str, Any]] = []
+        for row in self.index.search(patient_id, None, None, limit, 0, kind="game"):
+            sid = str(row.get("id", ""))
+            directory = self._folder(sid)
+            if directory is None or sid == exclude or row.get("patient_id") != patient_id:
+                continue
+            saved = load_game(directory)
+            if saved:
+                out.append({"session_id": sid} | {k: saved.get(k) for k in (
+                    "game", "started_at", "level", "target_right", "coins", "rocks",
+                    "time_in_band_percent", "mean_share_right", "played_s", "status", "detail")})
+        out.sort(key=lambda g: g.get("started_at") or "")
         return out
 
     def records_for_patient(self, patient_id: str, limit: int = 200

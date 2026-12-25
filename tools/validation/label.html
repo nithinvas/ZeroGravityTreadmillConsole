@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mark a walking video</title>
+<style>
+  :root { --bg:#10161c; --panel:#18212a; --line:#2b3844; --fg:#e8f0f7; --muted:#93a4b3; --left:#4cc2ff; --right:#ff8f6b; --other:#e9c46a; }
+  * { box-sizing:border-box; }
+  body { margin:0; height:100vh; display:grid; grid-template:auto minmax(0,1fr) auto / minmax(0,1fr) 310px;
+         background:var(--bg); color:var(--fg); font:15px/1.45 system-ui,sans-serif; }
+  header { grid-column:1/-1; display:flex; gap:10px; align-items:center; flex-wrap:wrap; padding:10px 14px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0 8px 0 0; }
+  input,button { font:inherit; color:var(--fg); background:var(--panel); border:1px solid var(--line); border-radius:7px; padding:6px 10px; }
+  button { cursor:pointer; } button:hover { border-color:var(--muted); }
+  button:focus-visible,input:focus-visible { outline:2px solid var(--left); outline-offset:1px; }
+  #stage { position:relative; min-height:0; background:#000; display:grid; place-items:center; overflow:hidden; }
+  video { max-width:100%; max-height:100%; transform-origin:var(--x,50%) var(--y,50%); transform:scale(var(--zoom,1)); }
+  #msg { position:absolute; inset:auto 12px 12px; padding:8px 12px; border-radius:8px; background:#000b; pointer-events:none; }
+  #msg:empty { display:none; }
+  aside { border-left:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  #counts { padding:10px 14px; border-bottom:1px solid var(--line); display:grid; grid-template-columns:1fr auto; gap:2px 10px; font-variant-numeric:tabular-nums; }
+  #warn { padding:8px 14px; color:var(--other); border-bottom:1px solid var(--line); white-space:pre-line; } #warn:empty { display:none; }
+  #list { overflow:auto; margin:0; padding:0; list-style:none; flex:1; }
+  #list li { display:flex; align-items:center; border-left:3px solid var(--c); }
+  #list button.go { flex:1; text-align:left; border:0; background:none; border-radius:0; font-variant-numeric:tabular-nums; }
+  #list button.del { border:0; background:none; color:var(--muted); }
+  #list li.here { background:var(--panel); }
+  footer { grid-column:1/-1; border-top:1px solid var(--line); padding:10px 14px; }
+  #bar { width:100%; padding:0; accent-color:var(--left); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px; }
+  .row .gap { flex:1; }
+  #clock { font-variant-numeric:tabular-nums; min-width:190px; }
+  kbd { font:12px ui-monospace,monospace; border:1px solid var(--line); border-radius:4px; padding:0 5px; margin-left:5px; color:var(--muted); }
+  .L { border-color:var(--left); } .R { border-color:var(--right); } .O { border-color:var(--other); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mark a walking video</h1>
+  <button id="open">Open video</button><input type="file" id="file" accept="video/*,.mov" hidden>
+  <label>Take <input id="take" size="8" placeholder="3A-L"></label>
+  <label>Marked by <input id="who" size="6"></label>
+  <label>Frames/s <input id="fps" size="5" value="240" inputmode="decimal"></label>
+  <span class="gap" style="flex:1"></span>
+  <button id="load">Load marks</button><input type="file" id="marks" accept=".csv" hidden>
+  <button id="save">Save marks</button>
+</header>
+<div id="stage"><video id="v" muted playsinline preload="auto"></video>
+  <div id="msg" role="status">Open the original slo-mo video. It stays on this computer.</div></div>
+<aside><div id="counts"></div><div id="warn" role="status"></div><ul id="list" aria-label="Marks"></ul></aside>
+<footer>
+  <input type="range" id="bar" min="0" max="1" step="any" value="0" aria-label="Position in the video">
+  <div class="row">
+    <button data-step="-24">−24</button><button data-step="-1">−1 frame<kbd>←</kbd></button>
+    <button data-step="1">+1 frame<kbd>→</kbd></button><button data-step="24">+24</button>
+    <button id="play">Play slowly<kbd>space</kbd></button>
+    <label>Zoom <input type="range" id="zoom" min="1" max="5" step="0.1" value="1" style="width:90px"></label>
+    <span id="clock">—</span>
+    <span class="gap"></span>
+    <button class="L" data-mark="land,L">Left lands<kbd>Q</kbd></button>
+    <button class="L" data-mark="lift,L">Left lifts<kbd>W</kbd></button>
+    <button class="R" data-mark="land,R">Right lands<kbd>O</kbd></button>
+    <button class="R" data-mark="lift,R">Right lifts<kbd>P</kbd></button>
+    <button class="O" data-mark="stomp,">Stomp<kbd>S</kbd></button>
+    <button class="O" data-mark="tape,">Tape passes<kbd>T</kbd></button>
+    <button id="undo">Undo<kbd>Z</kbd></button>
+  </div>
+</footer>
+<script>
+const $ = (id) => document.getElementById(id);
+const v = $("v");
+const NAMES = { "land,L":"Left lands", "lift,L":"Left lifts", "land,R":"Right lands", "lift,R":"Right lifts", "stomp,":"Stomp", "tape,":"Tape passes" };
+const KEYS = { q:"land,L", w:"lift,L", o:"land,R", p:"lift,R", s:"stomp,", t:"tape," };
+let marks = [];            // {t, k}, sorted by time
+let added = [];            // for undo
+let shown = 0;             // the exact time stamp of the frame on screen
+let name = "";
+let queue = Promise.resolve();
+
+const fps = () => Math.max(1, parseFloat($("fps").value) || 240);
+const say = (text) => { $("msg").textContent = text; };
+const store = () => "marks:" + name;
+
+// The browser says which frame it really drew; currentTime only says what was asked for.
+// Its report can come late, after the next seek has begun: one that does not fit where
+// the video now stands is about an older frame, and is ignored.
+function fits(t) { return !v.paused || (t <= v.currentTime + 1e-4 && v.currentTime < t + 1.5 / fps()); }
+function drawn(_now, meta) {
+  if (fits(meta.mediaTime)) { shown = meta.mediaTime; clock(); }
+  v.requestVideoFrameCallback(drawn);
+}
+if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(drawn);
+else say("This browser cannot step exactly by frame. Use Chrome or Safari.");
+
+function seek(t) {
+  t = Math.min(Math.max(0, t), Math.max(0, v.duration - 0.0001));
+  return new Promise((done) => {
+    let finished = false;
+    const end = () => { if (!finished) { finished = true; clearTimeout(late); done(); } };
+    const reported = (_now, meta) => {
+      if (finished) return;
+      if (fits(meta.mediaTime)) { shown = meta.mediaTime; clock(); end(); } else v.requestVideoFrameCallback(reported);
+    };
+    v.requestVideoFrameCallback(reported);
+    // No report (the same frame again, or a hidden tab): the frame is the one covering t.
+    const settle = () => { if (!finished) { shown = Math.floor(t * fps() + 1e-3) / fps(); clock(); end(); } };
+    v.addEventListener("seeked", () => { if (!finished) setTimeout(settle, 150); }, { once: true });
+    const late = setTimeout(settle, 4000);
+    v.currentTime = t;
+  });
+}
+// Aim a quarter of a frame past the wanted one's start, so rounding cannot land on its neighbour.
+const step = (n) => { v.pause(); queue = queue.then(() => v.duration ? seek(shown + (n + 0.25) / fps()) : 0); return queue; };
+const jump = (t) => { v.pause(); queue = queue.then(() => seek(t + 0.25 / fps())); return queue; };
+
+async function measureFps() {
+  // Walk forward in 1 ms steps and time the frames that appear.
+  const seen = new Set();
+  const from = Math.min(1, v.duration / 2);
+  for (let i = 0; i < 90 && seen.size < 6; i++) { await seek(from + i / 1000); seen.add(shown.toFixed(6)); }
+  const ts = [...seen].map(Number).sort((a, b) => a - b).slice(1);
+  if (ts.length < 3) return null;
+  return (ts.length - 1) / (ts[ts.length - 1] - ts[0]);
+}
+
+function clock() {
+  $("clock").textContent = v.duration ? `${shown.toFixed(3)} s · frame ${Math.round(shown * fps())}` : "—";
+  if (v.duration && document.activeElement !== $("bar")) $("bar").value = shown;
+  for (const li of $("list").children) li.classList.toggle("here", Math.abs(li.dataset.t - shown) < 0.5 / fps());
+}
+
+function problems() {
+  const out = [];
+  const stomps = marks.filter((m) => m.k === "stomp,").length;
+  const walking = marks.some((m) => m.k.startsWith("land"));
+  if (walking && stomps < 6) out.push(`${stomps} of 6 stomps marked`);
+  for (const side of ["L", "R"]) {
+    const mine = marks.filter((m) => m.k.endsWith("," + side));
+    for (let i = 1; i < mine.length; i++) if (mine[i].k === mine[i - 1].k)
+      out.push(`${NAMES[mine[i].k]} twice in a row at ${mine[i - 1].t.toFixed(2)} and ${mine[i].t.toFixed(2)} s`);
+  }
+  return out.slice(0, 4).join("\n");
+}
+
+function render() {
+  marks.sort((a, b) => a.t - b.t);
+  $("counts").replaceChildren(...Object.entries(NAMES).flatMap(([k, label]) => {
+    const a = document.createElement("span"), b = document.createElement("strong");
+    a.textContent = label; b.textContent = marks.filter((m) => m.k === k).length; return [a, b];
+  }));
+  $("warn").textContent = problems();
+  $("list").replaceChildren(...marks.map((m) => {
+    const li = document.createElement("li"), go = document.createElement("button"), del = document.createElement("button");
+    li.dataset.t = m.t;
+    li.style.setProperty("--c", m.k.endsWith("L") ? "var(--left)" : m.k.endsWith("R") ? "var(--right)" : "var(--other)");
+    go.className = "go"; go.textContent = `${m.t.toFixed(3)}  ${NAMES[m.k]}`; go.onclick = () => jump(m.t);
+    del.className = "del"; del.textContent = "✕"; del.setAttribute("aria-label", `Remove ${NAMES[m.k]} at ${m.t.toFixed(3)}`);
+    del.onclick = () => { marks = marks.filter((x) => x !== m); changed(); };
+    li.append(go, del); return li;
+  }));
+  clock();
+}
+function changed() {
+  try { localStorage.setItem(store(), JSON.stringify(marks)); } catch { say("Marks are not being kept automatically: save often."); }
+  render();
+}
+function mark(k) {
+  if (!v.duration) return;
+  v.pause();
+  queue = queue.then(() => {
+    if (marks.some((m) => m.k === k && Math.abs(m.t - shown) < 0.5 / fps())) return;
+    const m = { t: shown, k };
+    marks.push(m); added.push(m); say(`${NAMES[k]} at ${shown.toFixed(3)} s`); changed();
+  });
+}
+function undo() {
+  const m = added.pop();
+  if (m) { marks = marks.filter((x) => x !== m); say(`Removed ${NAMES[m.k]}`); changed(); }
+}
+function play() { if (v.paused) { v.playbackRate = 0.1; v.play(); } else v.pause(); }
+
+$("open").onclick = () => $("file").click();
+$("file").onchange = () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  name = f.name; marks = []; added = [];
+  if (v.src) URL.revokeObjectURL(v.src);
+  v.src = URL.createObjectURL(f);
+  say("Reading the video…");
+};
+v.onloadedmetadata = async () => {
+  $("bar").max = v.duration;
+  try { marks = JSON.parse(localStorage.getItem(store()) || "[]"); } catch { marks = []; }
+  render();
+  await seek(0.001);
+  const rate = await measureFps();
+  await seek(0.001);
+  if (rate) $("fps").value = rate.toFixed(rate % 1 < 0.05 || rate % 1 > 0.95 ? 0 : 2);
+  say(!rate ? "Could not measure the frame rate: type it in."
+    : rate < 110 ? `This file has ${rate.toFixed(0)} frames a second, not 240. Check it is the original slo-mo file.`
+    : marks.length ? `${marks.length} marks brought back from last time.` : `${rate.toFixed(0)} frames a second. Start with the stomps.`);
+};
+v.onerror = () => { if (v.src) say("This browser cannot play the file. Try Safari, or ask for a converted copy."); };
+
+$("save").onclick = () => {
+  const take = $("take").value.trim();
+  if (!take) { $("take").focus(); say("Type the take code first."); return; }
+  if (!marks.length) { say("Nothing is marked yet."); return; }
+  const clean = (s) => s.replace(/[\r\n]/g, " ");
+  const text = [`# take: ${clean(take)}`, `# marked_by: ${clean($("who").value)}`, `# video: ${clean(name)}`, `# fps: ${fps()}`,
+    "event,foot,time_s", ...marks.map((m) => `${m.k},${m.t.toFixed(6)}`)].join("\n") + "\n";
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+  a.download = `${take}-${($("who").value.trim() || "marks")}.csv`.replace(/[^\w.-]+/g, "_");
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  say(`Saved ${marks.length} marks as ${a.download}`);
+};
+$("load").onclick = () => $("marks").click();
+$("marks").onchange = async () => {
+  const f = $("marks").files[0];
+  if (!f) return;
+  const got = [];
+  for (const line of (await f.text()).split(/\r?\n/)) {
+    const take = line.match(/^# take: (.*)/); if (take) $("take").value = take[1];
+    const m = line.match(/^(\w+),([LR]?),([\d.]+)$/);
+    if (m && NAMES[`${m[1]},${m[2]}`]) got.push({ t: parseFloat(m[3]), k: `${m[1]},${m[2]}` });
+  }
+  if (got.length) { marks = got; added = []; changed(); say(`${got.length} marks loaded.`); } else say("No marks found in that file.");
+  $("marks").value = "";
+};
+$("undo").onclick = undo; $("play").onclick = play;
+$("bar").oninput = () => jump(parseFloat($("bar").value));
+$("bar").onchange = () => $("bar").blur();
+$("zoom").oninput = () => v.style.setProperty("--zoom", $("zoom").value);
+$("zoom").onchange = () => $("zoom").blur();
+$("stage").onclick = (e) => {              // click a foot to zoom there
+  const r = $("stage").getBoundingClientRect();
+  v.style.setProperty("--x", `${(100 * (e.clientX - r.left)) / r.width}%`);
+  v.style.setProperty("--y", `${(100 * (e.clientY - r.top)) / r.height}%`);
+};
+for (const b of document.querySelectorAll("[data-step]")) b.onclick = () => { step(Number(b.dataset.step)); b.blur(); };
+for (const b of document.querySelectorAll("[data-mark]")) b.onclick = () => { mark(b.dataset.mark); b.blur(); };
+document.addEventListener("keydown", (e) => {
+  if (e.target.matches("input:not([type=range])") || e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === "arrowright" || k === "arrowleft") step((k === "arrowright" ? 1 : -1) * (e.shiftKey ? 24 : 1));
+  else if (e.repeat) return;
+  else if (KEYS[k]) mark(KEYS[k]);
+  else if (k === "z") undo();
+  else if (k === " ") play();
+  else return;
+  e.preventDefault();
+});
+window.addEventListener("beforeunload", (e) => { if (added.length) e.preventDefault(); });
+render();
+</script>
+</body>
+</html>

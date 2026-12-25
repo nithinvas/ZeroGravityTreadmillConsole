@@ -21,7 +21,7 @@ function snapshot(overrides: Partial<Snapshot>): Snapshot {
     bws: BWS_ABSENT,
     capabilities: CAPABILITIES,
     weight: {
-      live_kg: 58.04, average_kg: 57.98, std_kg: 0.1, stable: true,
+      live_kg: 58.04, average_kg: 57.98, held_kg: 58.0, std_kg: 0.1, stable: true,
       cells_kg: [13.54, 13.94, 0.94, 29.58], raw: [-561790, 75651, 692717, -74546], window_s: 2,
     },
     capture_ready: true,
@@ -34,8 +34,9 @@ function snapshot(overrides: Partial<Snapshot>): Snapshot {
 it("shows the live weight, average and stability", () => {
   render(<WeightPage snapshot={snapshot({})} onCalibrate={() => {}} />);
 
-  expect(screen.getByTestId("live-weight")).toHaveTextContent("58.04");
+  expect(screen.getByTestId("live-weight")).toHaveTextContent("58.0 kg");  // the held figure
   expect(screen.getByText("57.98 kg")).toBeInTheDocument();
+  expect(screen.getByText("58.04 kg")).toBeInTheDocument();
   expect(screen.getByText("Stable reading")).toBeInTheDocument();
   expect(screen.getByText("29.58 kg")).toBeInTheDocument();
 });

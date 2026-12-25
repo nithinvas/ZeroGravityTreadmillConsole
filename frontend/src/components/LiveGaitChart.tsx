@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { GaitLive } from "../types";
+import type { GaitLive, GaitTiming } from "../types";
 
 /**
  * Cadence and step length as they move through a session.
@@ -22,17 +22,32 @@ interface Point {
   t: number;
   cadence: number | null;
   stepLength: number | null;
+  stanceL: number | null;
+  stanceR: number | null;
 }
 
-const SERIES = [
-  { key: "cadence" as const, label: "cadence", unit: "steps/min", colour: "#4cc2ff" },
-  { key: "stepLength" as const, label: "step length", unit: "m", colour: "#3ecf8e" },
+type Key = "cadence" | "stepLength" | "stanceL" | "stanceR";
+interface Series { key: Key; label: string; colour: string }
+
+const SERIES: (Series & { unit: string })[] = [
+  { key: "cadence", label: "cadence", unit: "steps/min", colour: "#4cc2ff" },
+  { key: "stepLength", label: "step length", unit: "m", colour: "#3ecf8e" },
+];
+const STANCE: Series[] = [
+  { key: "stanceL", label: "left stance", colour: "#f5b041" },
+  { key: "stanceR", label: "right stance", colour: "#c39bff" },
 ];
 
-export function LiveGaitChart({ gait, windowS = 180 }: { gait: GaitLive; windowS?: number }) {
+export function LiveGaitChart({ gait, timing, windowS = 180 }: {
+  gait: GaitLive;
+  /** Given, a third chart: left and right stance time. */
+  timing?: GaitTiming;
+  windowS?: number;
+}) {
   const points = useRef<Point[]>([]);
   const cadence = useRef<HTMLCanvasElement>(null);
   const stepLength = useRef<HTMLCanvasElement>(null);
+  const stance = useRef<HTMLCanvasElement>(null);
 
   // One sample per snapshot. The snapshot rate is the sample rate, which is
   // plenty for something that changes over tens of seconds.
@@ -40,17 +55,22 @@ export function LiveGaitChart({ gait, windowS = 180 }: { gait: GaitLive; windowS
     const now = performance.now() / 1000;
     points.current = [
       ...points.current,
-      { t: now, cadence: gait.cadence_spm, stepLength: gait.step_length_m },
+      {
+        t: now, cadence: gait.cadence_spm, stepLength: gait.step_length_m,
+        stanceL: timing?.available ? timing.left?.stance_s ?? null : null,
+        stanceR: timing?.available ? timing.right?.stance_s ?? null : null,
+      },
     ].filter((p) => p.t >= now - windowS);
-  }, [gait, windowS]);
+  }, [gait, timing, windowS]);
 
   useEffect(() => {
     let frame = 0;
     const draw = () => {
       SERIES.forEach((s, i) => {
         const canvas = i === 0 ? cadence.current : stepLength.current;
-        if (canvas) plot(canvas, points.current, s.key, s.colour, windowS, s.unit);
+        if (canvas) plot(canvas, points.current, [s], windowS, s.unit);
       });
+      if (stance.current) plot(stance.current, points.current, STANCE, windowS, "s");
       frame = requestAnimationFrame(draw);
     };
     frame = requestAnimationFrame(draw);
@@ -69,6 +89,12 @@ export function LiveGaitChart({ gait, windowS = 180 }: { gait: GaitLive; windowS
       </div>
       <canvas ref={cadence} className="chart short" aria-label="Cadence over time" />
       <canvas ref={stepLength} className="chart short" aria-label="Step length over time" />
+      {timing && <>
+        <div className="legend" style={{ marginTop: 8 }}>
+          {STANCE.map((s) => <span key={s.key}><i style={{ background: s.colour }} />{s.label}</span>)}
+        </div>
+        <canvas ref={stance} className="chart short" aria-label="Left and right stance time over time" />
+      </>}
     </section>
   );
 }
@@ -76,8 +102,7 @@ export function LiveGaitChart({ gait, windowS = 180 }: { gait: GaitLive; windowS
 function plot(
   canvas: HTMLCanvasElement,
   data: Point[],
-  key: "cadence" | "stepLength",
-  colour: string,
+  series: Series[],
   windowS: number,
   unit: string,
 ) {
@@ -93,7 +118,7 @@ function plot(
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
-  const known = data.filter((p) => p[key] !== null);
+  const known = data.filter((p) => series.some((s) => p[s.key] !== null));
   if (known.length < 2) {
     ctx.fillStyle = "#8b96a5";
     ctx.font = "13px system-ui";
@@ -102,7 +127,7 @@ function plot(
   }
 
   const newest = data[data.length - 1].t;
-  const values = known.map((p) => p[key] as number);
+  const values = known.flatMap((p) => series.map((s) => p[s.key]).filter((v): v is number => v !== null));
   let lo = Math.min(...values);
   let hi = Math.max(...values);
   const pad = Math.max((hi - lo) * 0.2, Math.abs(hi) * 0.05, 0.05);
@@ -129,22 +154,24 @@ function plot(
 
   // A gap in the data is drawn as a gap: the patient stopped walking, and
   // joining across it would invent a trend that never happened.
-  ctx.strokeStyle = colour;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  let drawing = false;
-  for (const p of data) {
-    const v = p[key];
-    if (v === null) {
-      drawing = false;
-      continue;
+  for (const s of series) {
+    ctx.strokeStyle = s.colour;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    let drawing = false;
+    for (const p of data) {
+      const v = p[s.key];
+      if (v === null) {
+        drawing = false;
+        continue;
+      }
+      if (!drawing) {
+        ctx.moveTo(x(p.t), y(v));
+        drawing = true;
+      } else {
+        ctx.lineTo(x(p.t), y(v));
+      }
     }
-    if (!drawing) {
-      ctx.moveTo(x(p.t), y(v));
-      drawing = true;
-    } else {
-      ctx.lineTo(x(p.t), y(v));
-    }
+    ctx.stroke();
   }
-  ctx.stroke();
 }

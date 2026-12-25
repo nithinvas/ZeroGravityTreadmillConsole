@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { BWS_ABSENT, BWS_CALIBRATED } from "../testFixtures";
 import type { BwsState, OperationLive, SessionLive, Snapshot } from "../types";
 import { mmss, OperationPanel, ratingAdvice } from "./OperationPanel";
+import { SessionControls } from "./SessionControls";
 
 const OP: OperationLive = {
   planned_s: 600, active_s: 159, remaining_s: 441, ending_soon: false, time_up: false,
@@ -30,35 +31,49 @@ function setup(op: Partial<OperationLive> = {}, bws: BwsState = BWS_ABSENT) {
   return send;
 }
 
+function setupControls(bws: BwsState = BWS_ABSENT) {
+  const session = {
+    elapsed_s: 170, condition: { speed_kph: 2.0, activity: "walk", bws_percent: 40 },
+  } as unknown as SessionLive;
+  const snapshot = { treadmill: TREADMILL, bws } as unknown as Snapshot;
+  const send = vi.fn(async (_path: string, _body?: object) => ({}));
+  render(<SessionControls snapshot={snapshot} session={session} send={send} />);
+  return send;
+}
+
 it("formats minutes and seconds", () => {
   expect(mmss(441)).toBe("07:21");
   expect(mmss(null)).toBe("—");
 });
 
-it("shows the countdown, laps, pace and an estimated calorie figure", () => {
+it("shows the countdown and an estimated calorie figure, without pace, laps or controls", () => {
   setup();
   expect(screen.getByRole("timer")).toHaveTextContent("07:21");
   expect(screen.getByText("of 10:00 planned")).toBeInTheDocument();
   expect(screen.getByText("≈ 21")).toBeInTheDocument();
-  expect(screen.getByText("30:00")).toBeInTheDocument();
-  expect(screen.getByText("0.8")).toBeInTheDocument();
-  // No wrist band on this console: all three readings say so.
-  expect(screen.getAllByText("no band")).toHaveLength(3);
+  // Pace and laps were the speed and the distance again; the controls are in the bar above.
+  expect(screen.queryByText("Pace")).toBeNull();
+  expect(screen.queryByText("Total laps")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Speed presets" })).toBeNull();
+  expect(screen.queryByText("Step length")).toBeNull();
+  // No wrist band on this console: both readings say so.
+  expect(screen.getAllByText("no band")).toHaveLength(2);
 });
 
-it("shows the wrist band's heart rate, SpO2 and skin temperature", () => {
+it("shows the wrist band's heart rate and skin temperature, and no SpO2 in the session", () => {
   setup({
     heart_rate_bpm: 74,
     vitals: {
       registered: true, connected: true, worn: true, measuring: true,
-      heart_rate_bpm: 74, heart_rate_age_s: 1, spo2_percent: 97, spo2_age_s: 40,
+      heart_rate_bpm: 74, heart_rate_age_s: 1, spo2_percent: 97, spo2_age_s: 480,
       skin_temp_c: 33.1, skin_temp_age_s: 2,
     },
   });
   expect(screen.getByText("74")).toBeInTheDocument();
-  expect(screen.getByText("97")).toBeInTheDocument();
-  expect(screen.getByText("% · 40 s ago")).toBeInTheDocument();   // an older reading says how old
   expect(screen.getByText("33.1")).toBeInTheDocument();
+  // SpO2 is measured once, at rest, in the onboarding: not on the session screen.
+  expect(screen.queryByText("SpO₂")).toBeNull();
+  expect(screen.queryByText("97")).toBeNull();
 });
 
 it("says when the band is not worn", () => {
@@ -69,15 +84,10 @@ it("says when the band is not worn", () => {
       skin_temp_c: 26.5, skin_temp_age_s: 1,
     },
   });
-  expect(screen.getAllByText("band not worn")).toHaveLength(2);
+  expect(screen.getAllByText("band not worn")).toHaveLength(1);
   expect(screen.getByText("26.5")).toBeInTheDocument();
 });
 
-it("a speed preset sets that speed", async () => {
-  const send = setup();
-  fireEvent.click(screen.getByRole("button", { name: "3.0" }));
-  await vi.waitFor(() => expect(send).toHaveBeenCalledWith("/api/treadmill/speed", { kph: 3 }));
-});
 
 it("tapping pain records it", async () => {
   const send = setup();
@@ -86,7 +96,7 @@ it("tapping pain records it", async () => {
 });
 
 it("offloads above this patient's calibration cannot be chosen", () => {
-  setup({}, { ...BWS_CALIBRATED, state: "holding", target_offload: 40,
+  setupControls({ ...BWS_CALIBRATED, state: "holding", target_offload: 40,
               mapping: { ...BWS_CALIBRATED.mapping!, max_offload_percent: 45 } });
   const group = screen.getByRole("group", { name: "Offload presets" });
   const b = (n: string) => Array.from(group.querySelectorAll("button")).find((x) => x.textContent === n)!;
